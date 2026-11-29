@@ -108,8 +108,9 @@ back, with touch modes made for a small screen.
   leave, or when the phone drops off the network.
 - **Made for a phone.** Three touch modes: tap where you want (direct), a trackpad, or a
   pointer you drag by a ring below it, so your finger never hides what it points at. Pinch to
-  zoom, or pick a size in the menu; when you tap a text field the keyboard comes up and the
-  field is zoomed into view. The keys a phone lacks sit in one capsule you slide sideways, four
+  zoom, or pick a size in the menu; when you tap a text field in an app's window the keyboard
+  comes up and the field is zoomed into view (on the whole screen the keyboard button brings it,
+  zoomed to where you tapped). The keys a phone lacks sit in one capsule you slide sideways, four
   pages of them: esc, ⇧ ⌃ ⌥ ⌘ and the clipboard; delete, home, end, page up and down; the
   key panel, Mission Control, the Mac's desktops, return and ^C; the arrows and tab (a tablet
   fits them all at once). Round buttons sit beside it: the Mac's Dock at the left (on the whole screen, an app, folder

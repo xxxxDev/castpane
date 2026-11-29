@@ -646,7 +646,7 @@ function onMessage(msg) {
     if (msg.editable && !keyboardOpen.value) {
       // Otherwise nothing lights up: a field keeping the focus while you tap elsewhere is
       // normal, and a light that stays on said nothing.
-      if (tappedField && isTouch && document.activeElement === typing.value) { keyboardOpen.value = true;autoOpened = true; }
+      if (tappedField && isTouch && autoKeyboard() && document.activeElement === typing.value) { keyboardOpen.value = true;autoOpened = true; }
       else if (!isTouch) keyHint.value = true;
     } else if (!msg.editable && autoOpened) { keyboardOpen.value = false;autoOpened = false; }
     else if (!msg.editable) keyHint.value = false;
@@ -870,6 +870,9 @@ function twoFingers() {
   return { d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
 }
 let probeN = 0, probeAnswer = null, autoOpened = false;
+// A tap on a text field brings the keyboard up by itself, except on the whole screen, where a
+// tap is often only to point or pick: there the keyboard button brings it.
+const autoKeyboard = () => appMode.value !== 'desktop';
 let pending = null, raf = 0, cursor = { x: 0.5, y: 0.5 }, gesture = null, longTimer = 0;
 const mods = () => [...held];
 // A move still waiting for the next frame goes now: before a button is let go, it must arrive first.
@@ -1038,7 +1041,7 @@ function ringUp() {
   }
   if (press.moved < 8 && performance.now() - press.t < 450) {
     click(cursor, 0);
-    if (probeAnswer?.n === probeN && probeAnswer.editable && !keyboardOpen.value) keyboardOpen.value = true;
+    if (probeAnswer?.n === probeN && probeAnswer.editable && !keyboardOpen.value && autoKeyboard()) keyboardOpen.value = true;
     if (keyboardOpen.value) askKeyboard();
     else if (document.activeElement !== typing.value) typing.value?.focus({ preventScroll: true });
   }
@@ -1152,7 +1155,7 @@ function up(e) {
     if (mode.value === 'pointer') { moveCursor(p);sendMove(cursor);gesture = null;return; }
     if (mode.value === 'direct') cursor = p;
     click(p, 0);
-    if (probeAnswer?.n === probeN && probeAnswer.editable && !keyboardOpen.value) keyboardOpen.value = true;
+    if (probeAnswer?.n === probeN && probeAnswer.editable && !keyboardOpen.value && autoKeyboard()) keyboardOpen.value = true;
     // The hidden field takes the focus in the tap itself, with no keyboard (inputmode
     // none): when the Mac's answer comes a moment later, switching it to text brings
     // the keyboard up, which iOS would not do for a focus outside a tap.
@@ -1775,7 +1778,9 @@ function goHome() {
 function goBack() { if (fromOs && osAvailable.value) goOs();else goHome(); }
 function goDesktop() {
   if (appMode.value !== 'desktop') fromOs = appMode.value === 'os' || (appMode.value === 'app' && fromOs);
-  appMode.value = 'desktop';switcherOpen.value = false;
+  // A keyboard that came up by itself in a window is kept, now as if called up: the whole
+  // screen takes none away by itself either.
+  appMode.value = 'desktop';switcherOpen.value = false;autoOpened = false;
   mode.value = localGet('castpane-remote-mode') || 'direct';
   const d = items.value.find((x) => x.kind === 'display' && !x.all) || items.value[0];
   if (!d) return;
