@@ -112,8 +112,9 @@ back, with touch modes made for a small screen.
   field is zoomed into view. The keys a phone lacks sit in one capsule you slide sideways, four
   pages of them: esc, ⇧ ⌃ ⌥ ⌘ and the clipboard; delete, home, end, page up and down; the
   key panel, Mission Control, the Mac's desktops, return and ^C; the arrows and tab (a tablet
-  fits them all at once). Round buttons sit beside it: the Mac's Dock at the left, at the right
-  one to call up or hide the keyboard and one to open a card to write in. The row is yours to
+  fits them all at once). Round buttons sit beside it: the Mac's Dock at the left (on the whole screen, an app, folder
+  or file it opens comes up there, as from the Mac's own Dock; a window in it opens alone), at the right one to call up or hide the keyboard
+  and one to open a card to write in. The row is yours to
   arrange in Settings › Remote › Key row, any key on any page or as a round button (one at the
   left, two at the right), and the account keeps it, so every device shows the same, changed on all of them at once. The card
   writes several lines, input method and all:

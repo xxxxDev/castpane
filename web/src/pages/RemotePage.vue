@@ -1346,7 +1346,7 @@ const appTitle = computed(() => { const w = items.value.find((x) => current.valu
 function startApps(m) {
   rereadAccount(); // the key row as another device may have set it
   machineName.value = m.name || '';machineId.value = m.id || '';
-  closeWindowViews();macWindows.value = false;quitWatch = null;dockAskedFor = new Set();
+  closeWindowViews();macWindows.value = false;quitWatch = null;dockAskedFor = new Set();inPlace = new Set();dockInPlace = false;
   // Back after a while away: as it was (the whole screen, the home or an app's window).
   // CastpaneOS's desk too: back on it, its top window live again.
   const backToOs = resumeMode === 'os' && osAvailable.value;
@@ -1378,7 +1378,8 @@ function appsMessage(msg) {
     try { localSet(iconsKey(), JSON.stringify(icons)); } catch { /* full: kept for now only */ }
     askIcons();
   } else if (msg.t === 'launched') {
-    if (!msg.ok && launching.value === msg.bundle) { stopLaunch();toast(msg.newWindow ? ct('這個 App 沒有「新增視窗」') : ct('這個 App 打不開')); }
+    const here = !msg.newWindow && inPlace.delete(msg.bundle);
+    if (!msg.ok && (here || launching.value === msg.bundle)) { if (launching.value === msg.bundle) stopLaunch();toast(msg.newWindow ? ct('這個 App 沒有「新增視窗」') : ct('這個 App 打不開')); }
   } else if (msg.t === 'fitted') { fitWait?.(msg); }
   else if (msg.t === 'dock') {
     dockApps.value = msg.apps || [];for (const d of dockApps.value) if (d.running) dockAskedFor.delete(d.bundle);dockOthers.value = Array.isArray(msg.others) ? msg.others : [];dockTrash.value = msg.trash === true;
@@ -1387,13 +1388,13 @@ function appsMessage(msg) {
     // The Mac asking first whether Castpane may reach that folder (Downloads, Documents…):
     // answered on the Mac, from the whole screen here or at it; opened then (late).
     if (msg.asking) {
-      const name = dockAsked || fileOpening;stopLaunch();fileOpening = '';
+      const name = dockAsked || fileOpening;stopLaunch();fileOpening = '';dockInPlace = false;
       f7.dialog.create({ title: ct('Mac 上可能正在詢問權限'), text: ct('「{name}」還沒打開：macOS 可能正在問 Castpane 能不能打開它。到整個螢幕或在 Mac 上看看，按「允許」後就會打開。').replace('{name}', () => name), buttons: [{ text: ct('好') }, { text: ct('整個螢幕'), bold: true, onClick: goDesktop }] }).open();
       return;
     }
     if (msg.late) { if (msg.ok) toast(ct('已在 Mac 上打開「{name}」').replace('{name}', () => dockAsked));return; }
-    const file = fileOpening;fileOpening = '';
-    if (!msg.ok && (launching.value === FINDER || file)) { stopLaunch();toast(ct('這個項目打不開，Dock 可能已經變了')); }
+    const file = fileOpening, here = dockInPlace;fileOpening = '';dockInPlace = false;
+    if (!msg.ok && (launching.value === FINDER || file || here)) { stopLaunch();toast(ct('這個項目打不開，Dock 可能已經變了')); }
     else if (msg.ok && file) toast(ct('已在 Mac 上打開「{name}」').replace('{name}', () => file));
   }
   else if (msg.t === 'quit') { if (macWindows.value) setTimeout(() => link?.send({ t: 'dock' }), 1200);if (!msg.ok) { toast(ct('這個 App 沒有結束'));if (quitWatch?.bundle === msg.bundle) quitWatch = null; } }
@@ -1463,10 +1464,15 @@ const FINDER = 'com.apple.finder';
 // there is no Finder window to wait for.
 let fileOpening = '';
 let dockAsked = '';
+// On the whole screen, what the Dock opens comes up there, as from the Mac's own Dock: the
+// picture stays the whole screen, and only a failure is said (the apps asked for, or true for a
+// Dock item).
+let inPlace = new Set(), dockInPlace = false;
 function openFromDock(request, name, kind = 'folder') {
   dockAsked = name;
   const finder = items.value.filter((x) => x.kind === 'window' && x.bundle === FINDER);
   link?.send({ t: 'dock-open', ...request });
+  if (appMode.value === 'desktop') { dockInPlace = true;return; }
   const open = kind === 'folder' && finder.find((x) => x.title === name);
   if (open) { if (appMode.value === 'os') deskRef.value?.place(open);else openWindow(open);return; }
   // A file: said once the Mac says it opened (dock-opened below).
@@ -1558,6 +1564,8 @@ const allAppsAsked = ref(0);
 // captured alone): started, then offered the whole screen at once rather than waited for.
 const WHOLE_SCREEN_ONLY = new Set(['com.apple.systempreferences']);
 function openApp(a) {
+  // The whole screen stays: the app is brought forward (or started) on it, as the Mac's Dock does.
+  if (appMode.value === 'desktop') { inPlace.add(a.bundle);link?.send({ t: 'launch', bundle: a.bundle });return; }
   if (LAUNCHERS.has(a.bundle)) { if (appMode.value === 'os') { osAllOpen.value = true;askIcons(true);return; } if (appMode.value !== 'home') goHome();allAppsAsked.value++;return; }
   if (WHOLE_SCREEN_ONLY.has(a.bundle)) {
     link?.send({ t: 'launch', bundle: a.bundle });
