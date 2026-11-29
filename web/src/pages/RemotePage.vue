@@ -294,7 +294,7 @@
 </template>
 <script setup>
 import { setActiveTab } from '../js/tab-session.js';
-import { computed, onBeforeUnmount, onMounted, reactive, ref, nextTick, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, nextTick, watch } from 'vue';
 import { f7 } from 'framework7-vue';
 import { ct } from '../js/text.js';
 import { api } from '../js/api.js';
@@ -1000,46 +1000,68 @@ const handle = computed(() => {
   // oxlint-disable-next-line no-unused-expressions
   cursorTick.value;view.x;view.y;view.z;areaSize.value;
   const at = area.value && canvas.value ? areaPoint(cursor) : null;if (!at) return null;
-  const cx = view.x + view.z * at.px, cy = view.y + view.z * at.py, R = 34, gap = 92;
+  const cx = view.x + view.z * at.px, cy = view.y + view.z * at.py;
+  // Where the finger took it, while that is still where the pointer is: the pointer stops at
+  // the picture's edge and the ring goes on into the black around it, so the finger is not
+  // stopped by the edge (the Dock, a corner). Anything else moving the pointer drops it.
+  const free = ringFree.value;
+  if (free && free.key === ringKey()) return { cx, cy, rx: free.x, ry: free.y };
   // Below the pointer when there is room, above it near the bottom; never switched while
   // the ring is being dragged, so the finger stays on it.
-  if (!ringPress) ringSide = cy + gap + R <= at.r.height ? 'below' : 'above';
-  return { cx, cy, rx: Math.min(at.r.width - R, Math.max(R, cx)), ry: ringSide === 'below' ? Math.min(at.r.height - R, cy + gap) : Math.max(R, cy - gap) };
+  if (!ringPress) ringSide = cy + RING_GAP + RING_R <= at.r.height ? 'below' : 'above';
+  return { cx, cy, rx: Math.min(at.r.width - RING_R, Math.max(RING_R, cx)), ry: ringSide === 'below' ? Math.min(at.r.height - RING_R, cy + RING_GAP) : Math.max(RING_R, cy - RING_GAP) };
 });
+const RING_R = 34, RING_GAP = 92;
+const ringFree = shallowRef(null);
+const ringKey = () => [cursor.x, cursor.y, view.x, view.y, view.z, areaSize.value, canvas.value?.width, canvas.value?.height].join();
 function moveCursor(p) { cursor = { x: Math.min(1, Math.max(0, p.x)), y: Math.min(1, Math.max(0, p.y)) };cursorTick.value++; }
-let ringPress = null;
+let ringPress = null, ringTapped = null;
+// The ring, as a trackpad's tap and drag: a tap clicks, two taps double-click, and a second
+// press held after a tap drags with the left button down; held still, it right-clicks at once.
 function ringDown(e) {
   if (!link) return;
   try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
-  ringPress = { x: e.clientX, y: e.clientY, t: performance.now(), moved: 0 };
+  const now = performance.now(), h = handle.value;
+  const second = !!ringTapped && now - ringTapped.t < 350 && Math.hypot(e.clientX - ringTapped.x, e.clientY - ringTapped.y) < 40;
+  ringTapped = null;
+  ringPress = { x: e.clientX, y: e.clientY, t: now, moved: 0, second, rx: h?.rx ?? 0, ry: h?.ry ?? 0, ux: h?.rx ?? 0, uy: h?.ry ?? 0, ox: h ? h.cx - h.rx : 0, oy: h ? h.cy - h.ry : 0, from: { ...cursor } };
   ring.active = true;
   probeAnswer = null;link.send({ t: 'probe', x: cursor.x, y: cursor.y, n: ++probeN });
-  // Held still it turns orange: let go then for a right-click, or drag on to drag on
-  // the Mac with the button held (left and right).
   clearTimeout(longTimer);
-  longTimer = setTimeout(() => { if (ringPress && ringPress.moved < 8) ring.holding = true; }, 450);
+  if (!second) longTimer = setTimeout(() => { if (ringPress && ringPress.moved < 8 && !ringPress.done) { ringPress.done = true;ring.holding = true;click(cursor, 1);setTimeout(() => { ring.holding = false; }, 250); } }, 450);
 }
 function ringMove(e) {
   if (!ringPress) return;
   const dx = e.clientX - ringPress.x, dy = e.clientY - ringPress.y;ringPress.x = e.clientX;ringPress.y = e.clientY;
   ringPress.moved += Math.abs(dx) + Math.abs(dy);
-  if (ring.holding && !ring.dragging && ringPress.moved >= 8) { ring.dragging = true;link?.send({ t: 'button', b: 0, down: true, x: cursor.x, y: cursor.y }); }
   const at = areaPoint(cursor);if (!at) return;
-  const c = canvas.value, scale = Math.min(at.r.width / (c.width || 1), at.r.height / (c.height || 1));
-  moveCursor({ x: cursor.x + dx / ((c.width || 1) * scale * view.z), y: cursor.y + dy / ((c.height || 1) * scale * view.z) });
+  const c = canvas.value, vw = c.width || 1, vh = c.height || 1, scale = Math.min(at.r.width / vw, at.r.height / vh);
+  // The pointer keeps the place it had from the finger when pressed, stopping at the
+  // picture's edge; the ring follows the finger, kept inside the area (where the picture
+  // reaches the area's edge, the finger past it still takes the pointer to that edge).
+  ringPress.ux += dx;ringPress.uy += dy;
+  ringPress.rx = Math.min(at.r.width - RING_R, Math.max(RING_R, ringPress.ux));
+  ringPress.ry = Math.min(at.r.height - RING_R, Math.max(RING_R, ringPress.uy));
+  const pw = vw * scale, ph = vh * scale, px = ringPress.ux + ringPress.ox, py = ringPress.uy + ringPress.oy;
+  moveCursor({ x: ((px - view.x) / view.z - (at.r.width - pw) / 2) / pw, y: ((py - view.y) / view.z - (at.r.height - ph) / 2) / ph });
+  ringFree.value = { x: ringPress.rx, y: ringPress.ry, key: ringKey() };
+  // A second press dragged: the left button down once the pointer has left the place of the
+  // tap before (the Mac takes a press within 6 points of it as the second click of a
+  // double-click; 16 of the picture's pixels are 8 points even at twice the Mac's points).
+  if (ringPress.second && !ring.dragging && !ringPress.done && Math.hypot((cursor.x - ringPress.from.x) * vw, (cursor.y - ringPress.from.y) * vh) >= 16) {
+    ring.dragging = true;ring.holding = true;flushMove();link?.send({ t: 'button', b: 0, down: true, x: cursor.x, y: cursor.y });
+  }
   sendMove(cursor);
 }
 function ringUp() {
   if (!ringPress) return;
   clearTimeout(longTimer);
   const press = ringPress;ringPress = null;ring.active = false;
-  if (ring.holding) {
-    ring.holding = false;
-    if (ring.dragging) { ring.dragging = false;flushMove();link?.send({ t: 'button', b: 0, down: false, x: cursor.x, y: cursor.y }); }
-    else click(cursor, 1);
-    return;
-  }
-  if (press.moved < 8 && performance.now() - press.t < 450) {
+  if (ring.dragging) { ring.dragging = false;ring.holding = false;flushMove();link?.send({ t: 'button', b: 0, down: false, x: cursor.x, y: cursor.y });return; }
+  if (press.done) return;
+  // A second press let go where it was, however long held: the second click.
+  if (press.moved < 8 && (press.second || performance.now() - press.t < 450)) {
+    ringTapped = { t: performance.now(), x: press.x, y: press.y };
     click(cursor, 0);
     if (probeAnswer?.n === probeN && probeAnswer.editable && !keyboardOpen.value && autoKeyboard()) keyboardOpen.value = true;
     if (keyboardOpen.value) askKeyboard();

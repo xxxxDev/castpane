@@ -107,7 +107,9 @@ back, with touch modes made for a small screen.
   A locked Mac asks for its password in a small window and unlocks; it locks again when you
   leave, or when the phone drops off the network.
 - **Made for a phone.** Three touch modes: tap where you want (direct), a trackpad, or a
-  pointer you drag by a ring below it, so your finger never hides what it points at. Pinch to
+  pointer you drag by a ring below it, so your finger never hides what it points at (tap the
+  ring to click, tap twice to double-click, tap then hold and drag to drag, hold still to
+  right-click; the ring goes on past the picture's edge while the pointer stays at it). Pinch to
   zoom, or pick a size in the menu; when you tap a text field in an app's window the keyboard
   comes up and the field is zoomed into view (on the whole screen the keyboard button brings it,
   zoomed to where you tapped). The keys a phone lacks sit in one capsule you slide sideways, four
