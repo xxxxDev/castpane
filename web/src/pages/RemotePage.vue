@@ -12,6 +12,8 @@
          own network error is not repeated here. What the stream says still shows. -->
     <f7-block v-if="error && !(connectionTrouble && error === listError)" class="remote-error" role="alert">{{ error }}</f7-block>
 
+    <!-- Another Mac stands in while the main one is away (docs/multi-mac.md). -->
+    <f7-block v-if="standingIn" class="remote-standin" role="status"><f7-icon f7="arrow_2_squarepath" :size="18"/><span>{{ ct('「{hub}」離線，現在由「{name}」接手。可以照常使用遠端；帳號設定要等它回來才能改。').replace('{hub}', () => standingIn.hubName).replace('{name}', () => standingIn.name) }}</span></f7-block>
     <f7-block-title>{{ ct('連線到 Mac') }}</f7-block-title>
     <div class="remote-tiles">
       <!-- This Mac, then the other Macs that joined it (docs/multi-mac.md). -->
@@ -21,7 +23,7 @@
           <div class="remote-tile-name">{{ m.name }}</div>
           <div class="remote-tile-sub">{{ tileSub(m) }}</div>
         </button>
-        <button v-if="!m.local" type="button" class="remote-tile-remove" :title="ct('移除這台 Mac')" @click="removeMac(m)"><f7-icon f7="xmark" :size="13"/></button>
+        <button v-if="!m.local && !standingIn" type="button" class="remote-tile-remove" :title="ct('移除這台 Mac')" @click="removeMac(m)"><f7-icon f7="xmark" :size="13"/></button>
       </div>
       <button v-if="canAdd" type="button" class="remote-tile add" @click="addMac">
         <div class="remote-tile-shot"><f7-icon f7="plus" :size="36"/></div>
@@ -316,7 +318,7 @@ import { noFit, neverFits, setNever, noteNarrow, forgetNarrow, noteApps } from '
 import { openRemote, remoteSupported, hevcDecodes, toPicture, codeOfChar, otherKeyboardKey, QUALITY, RESOLUTION, STEPS, autoStep } from '../js/remoteStream.js';
 
 const supported = remoteSupported();
-const machines = ref([]), error = ref(''), listError = ref(''), streaming = ref(false), items = ref([]), current = ref(null);
+const machines = ref([]), standingIn = ref(null), error = ref(''), listError = ref(''), streaming = ref(false), items = ref([]), current = ref(null);
 const macLocked = ref(false), unlockOpen = ref(false), unlockPw = ref(''), unlockBusy = ref(false), unlockError = ref(''), unlockField = ref(null);
 let unlockTimer = 0;
 watch(unlockOpen, (on) => { if (on) nextTick(() => unlockField.value?.focus()); else unlockPw.value = ''; });
@@ -445,7 +447,7 @@ function sessionSet(k, v) { try { if (v == null) sessionStorage.removeItem(k); e
 async function load() {
   try {
     const r = await api('/remote/machines');
-    machines.value = Array.isArray(r?.machines) ? r.machines : [];canAdd.value = !!r.canAdd;error.value = '';listError.value = '';
+    machines.value = Array.isArray(r?.machines) ? r.machines : [];canAdd.value = !!r.canAdd;standingIn.value = r.standingIn || null;error.value = '';listError.value = '';
     for (const m of r.machines) if (!(m.id in shots)) shots[m.id] = localGet(shotKey(m.id)) || '';
   } catch (e) { error.value = listError.value = e.message; }
 }
@@ -2138,6 +2140,8 @@ function keyUp(e) {
 <style>
 .remote-note {font-size:13px;line-height:1.5;color:var(--dp-color-text-secondary,#8e8e93);margin:12px calc(var(--f7-block-padding-horizontal,16px) + 16px);}
 .remote-error {color:#ff453a;}
+.remote-standin {margin-left:var(--f7-block-padding-horizontal,16px);margin-right:var(--f7-block-padding-horizontal,16px);display:flex;gap:10px;align-items:flex-start;font-size:14px;line-height:1.5;padding:12px 14px;border-radius:14px;background:rgba(255,159,10,.14);}
+.remote-standin .icon {color:#ff9f0a;flex:none;margin-top:1px;}
 .remote-tiles {display:flex;flex-wrap:wrap;gap:16px;padding:0 var(--f7-block-padding-horizontal,16px);}
 /* The tab pages' centred column starts at 1024px (skin.css); the tiles join it there, so they line up with the title and the note. */
 @media (min-width:1024px){.remote-tiles{max-width:min(828px,calc(100% - 32px));margin:0 auto;padding:0;box-sizing:border-box;}}
@@ -2375,5 +2379,5 @@ function keyUp(e) {
 .remote-stage:not(.touch) .remote-keys > :last-child {margin-right:auto;}
 .remote-stage:not(.touch) .remote-key:not(.mod) + .remote-key.mod, .remote-stage:not(.touch) .remote-key.mission, .remote-stage:not(.touch) .remote-key.space-right + .remote-key, .remote-stage:not(.touch) .remote-key.space-right + .remote-key + .remote-key + .remote-key {margin-left:12px;}
 .remote-stage:not(.touch) .remote-clip {order:1;border-top:0;border-bottom:1px solid rgba(255,255,255,.08);}
-@media (min-width: 800px){.remote-note{max-width:min(828px,calc(100% - 32px));margin-left:auto;margin-right:auto;padding:0 16px;box-sizing:border-box;}}
+@media (min-width: 800px){.remote-standin{max-width:min(828px,calc(100% - 32px));margin-left:auto;margin-right:auto;box-sizing:border-box;}.remote-note{max-width:min(828px,calc(100% - 32px));margin-left:auto;margin-right:auto;padding:0 16px;box-sizing:border-box;}}
 </style>

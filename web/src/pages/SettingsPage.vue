@@ -101,12 +101,13 @@
       @select="onDropdownSelect"
     />
 
-    <f7-block-footer class="text-align-center" style="margin-top: 35px;">{{ PRODUCT.name }} © 2026 · {{ buildId }}</f7-block-footer>
+    <f7-block-footer class="text-align-center" style="margin-top: 35px;">{{ PRODUCT.name }} © 2026 · {{ buildId }}<div v-if="servedBy" class="settings-served-by">{{ servedBy }}</div></f7-block-footer>
   </f7-page>
 </template>
 
 <script setup>
-import { setActiveTab } from '../js/tab-session.js';
+import { activeTab, setActiveTab } from '../js/tab-session.js';
+import { api } from '../js/api.js';
 import {ct} from '../js/text.js';
 import { PRODUCT } from '../js/productConfig.js';
 import {useTheme} from '../theme.js';
@@ -136,6 +137,26 @@ import GlassDropdown from '../components/GlassDropdown.vue';
 // Vite injects __BUILD_ID__, a Git description (vite.config.js); the footer shows it
 // so a running build can be confirmed at a glance without DevTools.
 const buildId = typeof __BUILD_ID__ !== 'undefined' ? __BUILD_ID__ : 'dev';
+// The Mac this page is served from, the main one or one standing in for it
+// (docs/multi-mac.md): asked while Settings shows, and gone when nothing answers.
+const served = ref(null);
+const servedBy = computed(() => (!served.value ? '' : (served.value.hub ? ct('目前服務：{name}（接手「{hub}」）') : ct('目前服務：{name}')).replace('{name}', () => served.value.name).replace('{hub}', () => served.value.hub)));
+let servedAsk = 0;
+async function readServed() {
+  if (activeTab.value !== 'view-settings' || document.visibilityState !== 'visible' || currentUser.value?.role !== 'admin') return;
+  const mine = ++servedAsk;
+  let found = null;
+  try {
+    const r = await api('/remote/machines', { signal: AbortSignal.timeout(8000) });
+    const name = r?.standingIn?.name || r?.machines?.find((m) => m.local)?.name;
+    if (name) found = { name, hub: r.standingIn?.hubName || '' };
+  } catch { /* nothing answers */ }
+  if (mine === servedAsk) served.value = found;
+}
+watch([activeTab, currentUser], readServed);
+const servedTimer = setInterval(readServed, 10000);
+onMounted(() => { readServed();document.addEventListener('visibilitychange', readServed); });
+onBeforeUnmount(() => { clearInterval(servedTimer);document.removeEventListener('visibilitychange', readServed); });
 const language = ref(currentUser.value?.language || lang.value);
 
 // anchored dropdown for the language

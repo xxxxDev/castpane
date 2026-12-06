@@ -9,6 +9,8 @@ import Framework7Vue, { registerComponents } from 'framework7-vue/bundle';
 import 'framework7/css/bundle';
 import 'framework7-icons';
 import App from './App.vue';
+import { ct } from './js/text.js';
+import { setStandingInText } from './js/api.js';
 import 'swiper/css';
 import 'swiper/css/free-mode';
 import './styles/tokens.css';
@@ -27,6 +29,7 @@ Framework7.use(safeDialogs);
 // from devtools on any page/device (entry, app, desktop) — not only the Settings footer.
 console.log(`[${PRODUCT.name}] build ${__BUILD_ID__}`);
 
+setStandingInText(() => ct('另一台 Mac 正在接手，要等主要的 Mac 回來才能改這個'));
 const app = createApp(App);
 registerComponents(app);
 app.mount('#app');
