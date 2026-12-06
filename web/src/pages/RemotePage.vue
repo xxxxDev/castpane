@@ -8,9 +8,9 @@
     </f7-navbar>
     <p class="remote-note">{{ ct('把 Mac 上開著的 App 當成這台裝置的 App 來用，或看整個螢幕。開始前要再驗證一次（有通行密鑰就用密鑰，沒有就輸入密碼），8 小時內不用再驗證。') }}</p>
     <f7-block v-if="!supported" class="remote-error" role="alert">{{ ct('這個瀏覽器不支援影片解碼（WebCodecs），請改用新版的 Edge、Chrome 或 Safari。') }}</f7-block>
-    <!-- With the server out of reach the note above the page says so (App.vue); the raw
-         network error is not repeated here. -->
-    <f7-block v-if="error && !connectionTrouble" class="remote-error" role="alert">{{ error }}</f7-block>
+    <!-- With the server out of reach the note above the page says so (App.vue); the list's
+         own network error is not repeated here. What the stream says still shows. -->
+    <f7-block v-if="error && !(connectionTrouble && error === listError)" class="remote-error" role="alert">{{ error }}</f7-block>
 
     <f7-block-title>{{ ct('連線到 Mac') }}</f7-block-title>
     <div class="remote-tiles">
@@ -316,7 +316,7 @@ import { noFit, neverFits, setNever, noteNarrow, forgetNarrow, noteApps } from '
 import { openRemote, remoteSupported, hevcDecodes, toPicture, codeOfChar, otherKeyboardKey, QUALITY, RESOLUTION, STEPS, autoStep } from '../js/remoteStream.js';
 
 const supported = remoteSupported();
-const machines = ref([]), error = ref(''), streaming = ref(false), items = ref([]), current = ref(null);
+const machines = ref([]), error = ref(''), listError = ref(''), streaming = ref(false), items = ref([]), current = ref(null);
 const macLocked = ref(false), unlockOpen = ref(false), unlockPw = ref(''), unlockBusy = ref(false), unlockError = ref(''), unlockField = ref(null);
 let unlockTimer = 0;
 watch(unlockOpen, (on) => { if (on) nextTick(() => unlockField.value?.focus()); else unlockPw.value = ''; });
@@ -445,9 +445,9 @@ function sessionSet(k, v) { try { if (v == null) sessionStorage.removeItem(k); e
 async function load() {
   try {
     const r = await api('/remote/machines');
-    machines.value = Array.isArray(r?.machines) ? r.machines : [];canAdd.value = !!r.canAdd;error.value = '';
+    machines.value = Array.isArray(r?.machines) ? r.machines : [];canAdd.value = !!r.canAdd;error.value = '';listError.value = '';
     for (const m of r.machines) if (!(m.id in shots)) shots[m.id] = localGet(shotKey(m.id)) || '';
-  } catch (e) { error.value = e.message; }
+  } catch (e) { error.value = listError.value = e.message; }
 }
 onMounted(load);
 onBeforeUnmount(() => { disconnect(); });
