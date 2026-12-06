@@ -113,7 +113,7 @@
               <i class="icon" :class="tb.iconClass">{{ tb.icon }}</i>
               <span class="tabbar-label">{{ t(tb.labelKey) }}</span>
             </a>
-            <span class="segmented-highlight"></span>
+            <span class="segmented-highlight" :class="{ 'highlight-settle': highlightSettle }" :style="{ '--f7-segmented-highlight-active': String(activeIndex) }"></span>
           </div>
         </div>
 
@@ -348,6 +348,18 @@ onUnmounted(() => {
   stopServedBuild?.();
 });
 
+// The pill under the active tab follows the active tab by binding, so nothing can leave it on
+// another one (now and then the tapped tab's icon lit while the pill stayed on the page
+// before). Each time the bar comes back into view it is put in place without its slide, as
+// iOS could leave a slide begun while the bar was hidden undrawn.
+const activeIndex = computed(() => Math.max(0, tabs.value.findIndex((tb) => tb.id === active.value)));
+const highlightSettle = ref(false);
+function settleHighlight() { highlightSettle.value = true; requestAnimationFrame(() => requestAnimationFrame(() => { highlightSettle.value = false; })); }
+// The bar shown again (its display taken away and given back).
+let barObserver = null;
+onMounted(() => { const bar = segRef.value?.closest?.('.toolbar-layout-wrapper'); if (!bar || typeof MutationObserver === 'undefined') return; let hidden = bar.style.display === 'none'; barObserver = new MutationObserver(() => { const now = bar.style.display === 'none'; if (hidden && !now) settleHighlight(); hidden = now; }); barObserver.observe(bar, { attributes: true, attributeFilter: ['style'] }); });
+onUnmounted(() => barObserver?.disconnect());
+if (typeof document !== 'undefined') { document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') settleHighlight(); }); window.addEventListener('pageshow', settleHighlight); }
 function positionHighlight() {
   const seg = segRef.value;
   if (!seg) return;
