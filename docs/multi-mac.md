@@ -113,7 +113,7 @@ the port ten above its own, and the hub's tunnel, with the same verified cloudfl
 **While it stands in**, signing in and out, and Remote to this Mac and to the members whose
 links reach it, work as usual. Everything that changes an account, a passkey, two-step, trusted
 devices, settings or the list of Macs is refused (423 `STANDING_IN`); the page says who stands
-in, and Settings, at its foot, always which Mac serves it. Sessions are in the stand-in's own Activity and
+in, and Settings, at its foot, shows an administrator which Mac serves it. Sessions are in the stand-in's own Activity and
 log (`data/audit/standby-audit.log`: user names and addresses), which stay when it is turned off.
 
 **Letting go.** It stops as soon as its own link reaches the hub again; or the hub, which asks

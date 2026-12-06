@@ -434,6 +434,8 @@ async function forceUpdate() {
   color: #8e8e93;
   font-size: 13px;
 }
+/* The Mac that serves this page, under the copyright line. */
+.settings-served-by { margin-top: 4px; }
 .logout-row :deep(.item-title) {
   color: #ff3b30;
 }
