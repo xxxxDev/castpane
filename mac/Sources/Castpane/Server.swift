@@ -244,5 +244,18 @@ struct LocalAPI {
     /// Waits as long as the server does for the other Mac (10 s), and more: the join is
     /// not reported failed while it may still succeed.
     func joinMember(hub: String, code: String) async throws { _ = try await request("POST", "member/join", body: ["hub": hub, "code": code], timeout: 30) }
+    /// Standing in: at this Mac only (docs/multi-mac.md).
+    func standby() async throws -> StandbyStatus { StandbyStatus.decode(try await request("GET", "standby")) }
+    func standbyAct(_ what: String, _ body: [String: String] = [:], timeout: TimeInterval = 10) async throws { _ = try await request("POST", "standby/\(what)", body: body, timeout: timeout) }
+    /// The stand-ins that did not say they heard it.
+    func standDown() async throws -> [String] {
+        let data = try await request("POST", "standby/hub/stand-down", body: [:])
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["missed"] as? [String] ?? []
+    }
+    /// Says whether the stand-in's tunnel runs; answers whether it should.
+    func standbyTunnel(running: Bool) async throws -> Bool {
+        let data = try await request("POST", "standby/tunnel", body: ["running": running])
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["run"] as? Bool ?? false
+    }
     func leaveMember() async throws { _ = try await request("POST", "member/leave", body: [:]) }
 }

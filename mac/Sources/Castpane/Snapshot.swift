@@ -33,6 +33,21 @@ enum Snapshot {
         }
         var joined = MemberStatus(); joined.state = "connected"; joined.hub = "https://studio.example.ts.net"
         shots.append(("settings-connection-member", SettingsView.size, AnyView(SettingsView(page: .connection, loadsActivity: false, member: joined))))
+        // Standing in: turned on there, the number on both, ready, and serving.
+        var standbys: [String: StandbyStatus] = [:]
+        let samples: [(String, Bool, String)] = [
+            ("off", false, "{}"),
+            ("compare", false, #"{"member":{"ask":{"digits":"482913","allowed":false}}}"#),
+            ("ready", false, #"{"member":{"on":true,"ready":true,"at":"2026-01-02T08:30:00Z"}}"#),
+            ("serving", false, #"{"member":{"on":true,"ready":true,"active":true}}"#),
+            ("asked", true, #"{"hub":{"asks":[{"id":"0123456789ab","name":"Mac mini","digits":"482913"}]}}"#),
+            ("list", true, #"{"hub":{"macs":[{"id":"0123456789ab","name":"Mac mini","online":true,"haveAt":"2026-01-02T08:30:00Z"}]}}"#),
+        ]
+        for (name, hub, json) in samples {
+            let s = StandbyStatus.decode(Data(json.utf8))
+            standbys["standin-\(name)"] = s
+            shots.append(("standin-\(name)", SettingsView.size, AnyView(SettingsView(page: .others, loadsActivity: false, member: hub ? MemberStatus() : joined))))
+        }
         shots.append(("tunnel-log", NSSize(width: 560, height: 380), AnyView(TunnelLogSheet())))
         shots.append(("qr", NSSize(width: 340, height: 400),
                       AnyView(AddressCard(showQR: true, qrSize: 220).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity).background(WindowBackdrop()))))
@@ -41,6 +56,7 @@ enum Snapshot {
             NSApp.appearance = NSAppearance(named: appearance)
             for (shot, size, view) in shots {
                 let name = "\(look)-\(shot)"
+                model.showStandby(standbys[shot] ?? StandbyStatus())
                 let w = NSWindow(contentRect: NSRect(origin: NSPoint(x: -20000, y: 0), size: size),
                                  styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
                 w.titlebarAppearsTransparent = true

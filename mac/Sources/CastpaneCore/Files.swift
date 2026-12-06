@@ -24,6 +24,9 @@ public struct Paths: Sendable {
     public var logs: URL { home.appendingPathComponent("logs", isDirectory: true) }
     public var serverLog: URL { logs.appendingPathComponent("server.log") }
     public var cloudflaredLog: URL { logs.appendingPathComponent("cloudflared.log") }
+    /// What this Mac keeps to stand in for another, and the tunnel's settings while it does
+    /// (server/standbyMember.js).
+    public var standbyTunnel: URL { home.appendingPathComponent("standby/config.yml") }
     /// One pid file per running child (Node, cloudflared), to end any a crash left behind.
     public var children: URL { home.appendingPathComponent("children", isDirectory: true) }
 

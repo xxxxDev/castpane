@@ -30,6 +30,8 @@ final class AppModel: ObservableObject {
     private var host: HostServer?
     private lazy var server = ServerSupervisor(paths: paths)
     private lazy var tunnel = TunnelManager(paths: paths)
+    private lazy var standbyTunnel = StandbyTunnel(paths: paths)
+    @Published private(set) var standby = StandbyStatus()
     private let keepAwake = KeepAwake()
     private(set) lazy var updater = Updater(paths: paths)
     private var poll: Timer?
@@ -47,6 +49,7 @@ final class AppModel: ObservableObject {
     #if DEBUG
     /// For snapshots only: sample entries and a made-up quick tunnel address, so no picture
     /// shows this Mac's own.
+    func showStandby(_ s: StandbyStatus) { standby = s }
     func showSample(activity items: [ActivityItem], quickURL: String) {
         activity = items
         config.connection = .quick
@@ -111,7 +114,7 @@ final class AppModel: ObservableObject {
         keepAwake.sharing = !config.paused
 
         poll = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshStatus() }
+            MainActor.assumeIsolated { self?.refreshStatus(); self?.refreshStandby() }
         }
         permissionPoll = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshPermissions() }
@@ -138,6 +141,7 @@ final class AppModel: ObservableObject {
         keepAwake.release()
         let server = self.server.stop()
         await tunnel.shutdown()
+        await standbyTunnel.shutdown()
         await server.value
     }
 
@@ -175,6 +179,32 @@ final class AppModel: ObservableObject {
                 self.keepOffered = true
                 Windows.shared.showKeepAccount(self)
             }
+        }
+    }
+
+    private var standbyUnbackedUp = false
+    /// Standing in: the server says what it is at; the hub's tunnel runs here while it serves.
+    func refreshStandby() {
+        let api = self.api
+        Task {
+            guard let s = try? await api.standby() else {
+                // No server, nothing to reach by the tunnel.
+                self.standbyTunnel.set(false)
+                return
+            }
+            if self.standby != s { self.standby = s }
+            if s.on, !self.standbyUnbackedUp {
+                // What is kept of the other Mac stays out of Time Machine.
+                self.standbyUnbackedUp = true
+                var folder = self.paths.standbyTunnel.deletingLastPathComponent(), v = URLResourceValues()
+                v.isExcludedFromBackup = true
+                try? folder.setResourceValues(v)
+            }
+            if s.ready { self.standbyTunnel.prepare() }
+            guard s.active || self.standbyTunnel.wanted || self.standbyTunnel.isRunning, !self.shuttingDown else { return }
+            let run = (try? await api.standbyTunnel(running: self.standbyTunnel.isRunning)) ?? false
+            guard !self.shuttingDown else { return }
+            self.standbyTunnel.set(run)
         }
     }
 
@@ -244,15 +274,34 @@ final class AppModel: ObservableObject {
     // MARK: settings
 
     func setConnection(_ mode: ConnectionMode, domainHostname: String? = nil, tailscaleOrigin: String? = nil) {
+        let before = config.publicOrigin
         config.connection = mode
         if let domainHostname { config.domainHostname = domainHostname.trimmingCharacters(in: .whitespaces).lowercased() }
         if let tailscaleOrigin { config.tailscaleOrigin = Address.normalizeOrigin(tailscaleOrigin) ?? "" }
         config.applyAddress(quickURL: nil)
         save()
         tunnelLog.removeAll()
-        tunnel.start(mode: mode, hostname: config.domainHostname, port: config.port, interactive: true)
-        server.run(port: config.port, publicOrigin: config.publicOrigin)
+        let go = {
+            self.tunnel.start(mode: mode, hostname: self.config.domainHostname, port: self.config.port, interactive: true)
+            self.server.run(port: self.config.port, publicOrigin: self.config.publicOrigin)
+        }
+        // The address is given up on purpose: a Mac that stands in for this one is told first,
+        // while it can still be reached, not to take it over.
+        guard !standby.macs.isEmpty, !before.isEmpty, before != config.publicOrigin else { return go() }
+        let api = self.api
+        connectionChange += 1
+        let mine = connectionChange
+        Task {
+            let missed: [String]
+            do { missed = try await api.standDown() } catch { missed = self.standby.macs.map(\.name) }
+            self.standDownMissed = missed
+            guard mine == self.connectionChange, !self.shuttingDown else { return }
+            go()
+        }
     }
+    private var connectionChange = 0
+    /// Told to stand down, these were not reached: they may take over the address given up.
+    @Published private(set) var standDownMissed: [String] = []
 
     func signInToCloudflareAgain() { tunnel.signInAgain() }
 

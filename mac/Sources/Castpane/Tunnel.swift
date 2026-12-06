@@ -301,3 +301,99 @@ final class TunnelManager {
         return String((errors.last ?? lines.last ?? "").suffix(200))
     }
 }
+
+/// The hub's own tunnel run from this Mac while it stands in for it (docs/multi-mac.md): the
+/// server says when, and wrote its settings; nothing is signed in to or made here.
+@MainActor
+final class StandbyTunnel {
+    private let paths: Paths
+    private let log: LogFile
+    private let child: Child
+    private(set) var wanted = false
+    private var backoff = Backoff(base: 2, cap: 60, stableAfter: 60)
+    private var pendingRestart: DispatchWorkItem?
+    private var generation = 0
+    private var installing = false
+
+    init(paths: Paths) {
+        self.paths = paths
+        log = LogFile(paths.cloudflaredLog)
+        child = Child(name: "cloudflared-standby", records: ChildRecords(folder: paths.children))
+    }
+
+    /// Until it has really ended, not only been told to.
+    var isRunning: Bool { child.isRunning || ending }
+    private var ending = false
+
+    /// A cloudflared to run, downloaded ahead of time: when it is needed the hub is away.
+    func prepare() {
+        let installer = CloudflaredInstaller(paths: paths)
+        guard !installing, installer.existing(log: log) == nil else { return }
+        installing = true
+        let log = self.log
+        Task {
+            do { _ = try await installer.install(log: log) } catch { log.note("cloudflared install failed: \(error.localizedDescription)") }
+            // Not tried again for a while when it failed.
+            try? await Task.sleep(nanoseconds: 600_000_000_000)
+            self.installing = false
+        }
+    }
+
+    func set(_ on: Bool) {
+        guard on != wanted else { return }
+        wanted = on
+        pendingRestart?.cancel()
+        generation += 1
+        backoff.reset()
+        if on { launch() } else { end() }
+    }
+
+    private func end() {
+        let stop = child.stop()
+        ending = true
+        stopping = Task { await stop.value; self.ending = false }
+    }
+
+    func shutdown() async {
+        set(false)
+        await stopping?.value
+    }
+    private var stopping: Task<Void, Never>?
+
+    private func launch() {
+        generation += 1
+        let mine = generation
+        Task { [weak self] in
+            await self?.stopping?.value
+            guard let self else { return }
+            guard self.wanted, mine == self.generation else { return }
+            guard let binary = CloudflaredInstaller(paths: self.paths).existing(log: self.log) else {
+                self.prepare()
+                self.again(generation: mine, ran: 0)
+                return
+            }
+            do {
+                try self.child.launch(binary, ["tunnel", "--no-autoupdate", "--config", self.paths.standbyTunnel.path, "run"],
+                                      environment: ["HOME": self.paths.cloudflared.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": NSTemporaryDirectory()],
+                                      directory: self.paths.cloudflared, log: self.log) { [weak self] _, ran in
+                    self?.again(generation: mine, ran: ran)
+                }
+            } catch {
+                self.log.note("could not start cloudflared: \(error.localizedDescription)")
+                self.again(generation: mine, ran: 0)
+            }
+        }
+    }
+
+    private func again(generation mine: Int, ran: TimeInterval) {
+        guard wanted, mine == generation else { return }
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.wanted, mine == self.generation else { return }
+                self.launch()
+            }
+        }
+        pendingRestart = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + backoff.next(afterRunning: ran), execute: item)
+    }
+}

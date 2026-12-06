@@ -49,6 +49,74 @@ public struct MemberStatus: Equatable, Sendable {
     }
 }
 
+/// Standing in (docs/multi-mac.md): what this Mac may do for the Mac it joined, and which Macs
+/// may do it for this one.
+public struct StandbyStatus: Equatable, Sendable {
+    public struct Ask: Equatable, Sendable {
+        /// Nil until both Macs have what the digits come from.
+        public var digits: String?
+        public var allowed = false
+    }
+    public struct Mac: Equatable, Identifiable, Sendable {
+        public var id = ""
+        public var name = ""
+        public var online = false
+        public var haveAt: Date?
+    }
+    public struct HubAsk: Equatable, Identifiable, Sendable {
+        public var id = ""
+        public var name = ""
+        public var digits = ""
+        public var allowed = false
+    }
+
+    /// This Mac for the one it joined.
+    public var on = false
+    public var ready = false
+    public var hold = false
+    public var active = false
+    public var tunnel = false
+    public var at: Date?
+    public var problem = ""
+    public var ask: Ask?
+    /// The Macs that may stand in for this one.
+    public var macs: [Mac] = []
+    public var asks: [HubAsk] = []
+    public var hubProblem = ""
+
+    public init() {}
+
+    public static func decode(_ data: Data) -> StandbyStatus {
+        var s = StandbyStatus()
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return s }
+        if let m = obj["member"] as? [String: Any] {
+            s.on = m["on"] as? Bool ?? false
+            s.ready = m["ready"] as? Bool ?? false
+            s.hold = m["hold"] as? Bool ?? false
+            s.active = m["active"] as? Bool ?? false
+            s.tunnel = m["tunnel"] as? Bool ?? false
+            s.at = LocalJSON.date(m["at"])
+            s.problem = m["problem"] as? String ?? ""
+            if let a = m["ask"] as? [String: Any] { s.ask = Ask(digits: a["digits"] as? String, allowed: a["allowed"] as? Bool ?? false) }
+        }
+        if let h = obj["hub"] as? [String: Any] {
+            s.hubProblem = h["problem"] as? String ?? ""
+            s.macs = (h["macs"] as? [[String: Any]] ?? []).compactMap { m in
+                guard let id = m["id"] as? String else { return nil }
+                return Mac(id: id, name: m["name"] as? String ?? "", online: m["online"] as? Bool ?? false, haveAt: LocalJSON.date(m["haveAt"]))
+            }
+            s.asks = (h["asks"] as? [[String: Any]] ?? []).compactMap { m in
+                guard let id = m["id"] as? String, let digits = m["digits"] as? String else { return nil }
+                return HubAsk(id: id, name: m["name"] as? String ?? "", digits: digits, allowed: m["allowed"] as? Bool ?? false)
+            }
+        }
+        return s
+    }
+
+    /// The six digits as shown, in two halves.
+    public static func spaced(_ digits: String) -> String { digits.count == 6 ? "\(digits.prefix(3)) \(digits.suffix(3))" : digits }
+}
+
 /// One line of the activity list: a remote session opened or ended, or a sign-in.
 public struct ActivityItem: Equatable, Identifiable, Sendable {
     public var id: Int

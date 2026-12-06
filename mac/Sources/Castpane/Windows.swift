@@ -316,7 +316,7 @@ struct SettingsView: View {
         case .general: GeneralTab()
         case .permissions: PermissionsPane().padding(20)
         case .connection: connection
-        case .others: OtherMacsTab()
+        case .others: OtherMacsTab(status: member)
         case .accounts: AccountsTab()
         case .activity: ActivityTab(loads: loadsActivity)
         case .about: AboutTab()
@@ -423,15 +423,21 @@ private struct ClipboardAccessRow: View {
 struct OtherMacsTab: View {
     @EnvironmentObject var model: AppModel
     /// Told of each status, for the setup assistant's Next.
-    var onStatus: (MemberStatus) -> Void = { _ in }
+    var onStatus: (MemberStatus) -> Void
     /// The paragraph on what joining does: the setup assistant says it in its own words.
-    var showIntro = true
+    var showIntro: Bool
     @ViewState private var status = MemberStatus()
     @ViewState private var hub = ""
     @ViewState private var code = ""
     @ViewState private var busy = false
     @ViewState private var message: String?
     @ViewState private var confirmLeave = false
+
+    init(onStatus: @escaping (MemberStatus) -> Void = { _ in }, showIntro: Bool = true, status: MemberStatus = MemberStatus()) {
+        self.onStatus = onStatus
+        self.showIntro = showIntro
+        _status = ViewState(initialValue: status)
+    }
 
     var body: some View {
         Form {
@@ -465,7 +471,9 @@ struct OtherMacsTab: View {
                         Button("Leave…") { confirmLeave = true }.secondaryButtonStyle()
                     }
                 }
+                if showIntro, status.state != "removed" { StandInSection(hub: status.hub, connected: status.state == "connected") }
             }
+            if showIntro { StandInsSection() }
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
@@ -503,6 +511,132 @@ struct OtherMacsTab: View {
 
     private func leave() {
         Task { try? await model.api.leaveMember(); await refresh() }
+    }
+}
+
+/// The digits both Macs show, to compare.
+private struct CompareDigits: View {
+    let digits: String
+    var body: some View {
+        Text(StandbyStatus.spaced(digits)).font(.system(size: 30, weight: .semibold, design: .monospaced))
+            .frame(maxWidth: .infinity).padding(.vertical, 4).textSelection(.enabled)
+    }
+}
+
+/// This Mac standing in for the one it joined, when that one is offline (docs/multi-mac.md).
+struct StandInSection: View {
+    @EnvironmentObject var model: AppModel
+    let hub: String
+    let connected: Bool
+    @ViewState private var message: String?
+    @ViewState private var confirmOff = false
+
+    private var s: StandbyStatus { model.standby }
+
+    var body: some View {
+        Section("Stand in") {
+            if let ask = s.ask {
+                if let digits = ask.digits {
+                    Text("On the other Mac, open Castpane › Settings › Other Macs. Allow it on both only if it shows the same number.")
+                        .foregroundStyle(.secondary)
+                    CompareDigits(digits: digits)
+                    HStack {
+                        if ask.allowed { Text("Waiting for the other Mac…").foregroundStyle(.secondary) }
+                        Spacer()
+                        Button("Cancel") { act("cancel") }.secondaryButtonStyle()
+                        Button("Same Number, Allow") { act("allow", ["digits": digits]) }.primaryButtonStyle().disabled(ask.allowed)
+                    }
+                } else {
+                    HStack { ProgressView().controlSize(.small); Text("Asking the other Mac…").foregroundStyle(.secondary); Spacer(); Button("Cancel") { act("cancel") }.secondaryButtonStyle() }
+                }
+            } else if s.on {
+                LabeledContent("State", value: stateText)
+                Text("When \(hub) is offline, this Mac serves the same address, with the same sign-in, and lets it go once that Mac is back. It keeps that Mac's accounts and tunnel for it.")
+                    .font(.callout).foregroundStyle(.secondary)
+                HStack { Spacer(); Button("Stop Standing In…") { confirmOff = true }.secondaryButtonStyle() }
+            } else {
+                Text("When \(hub) is offline, this Mac can serve the same address, with the same sign-in. For that it keeps a copy of that Mac's accounts, sign-ins and Cloudflare tunnel: turn it on only on a Mac you trust as much as that one.")
+                    .font(.callout).foregroundStyle(.secondary)
+                HStack { Spacer(); Button("Stand In for That Mac…") { act("ask") }.secondaryButtonStyle().disabled(!connected) }
+            }
+            if let m = message ?? (s.problem.isEmpty ? nil : s.problem) { Text(m).font(.callout).foregroundStyle(.red) }
+        }
+        .confirmationDialog("Stop standing in for \(hub)?", isPresented: $confirmOff) {
+            Button("Stop", role: .destructive) { act("off") }
+        } message: {
+            Text("What this Mac keeps of that one is deleted.")
+        }
+    }
+
+    private var stateText: String {
+        if s.active { return "Standing in now" }
+        if !s.ready { return "Waiting for the other Mac" }
+        if s.hold { return "Not now: that Mac's address was turned off" }
+        return s.at.map { "Ready, as of \($0.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: Locale(identifier: "en"))))" } ?? "Ready"
+    }
+
+    private func act(_ what: String, _ body: [String: String] = [:]) {
+        message = nil
+        Task {
+            do { try await model.api.standbyAct(what, body) } catch { message = error.localizedDescription }
+            model.refreshStandby()
+        }
+    }
+}
+
+/// The Macs that may stand in for this one, and one asking to.
+struct StandInsSection: View {
+    @EnvironmentObject var model: AppModel
+    @ViewState private var message: String?
+    @ViewState private var removing: StandbyStatus.Mac?
+
+    var body: some View {
+        let s = model.standby
+        ForEach(s.asks) { a in
+            Section("\(a.name) asks to stand in for this Mac") {
+                Text("When this Mac is offline it would serve this address, with your sign-in. It gets a copy of this Mac's accounts, sign-ins and Cloudflare tunnel: allow it only for a Mac you trust as much as this one, showing the same number.")
+                    .font(.callout).foregroundStyle(.secondary)
+                CompareDigits(digits: a.digits)
+                HStack {
+                    if a.allowed { Text("Waiting for \(a.name)…").foregroundStyle(.secondary) }
+                    Spacer()
+                    Button("Don't Allow") { act("hub/refuse", ["id": a.id]) }.secondaryButtonStyle()
+                    Button("Same Number, Allow") { act("hub/allow", ["id": a.id, "digits": a.digits]) }.primaryButtonStyle().disabled(a.allowed)
+                }
+            }
+        }
+        if !s.macs.isEmpty {
+            Section("Stand in for this Mac when it is offline") {
+                ForEach(s.macs) { m in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(m.name)
+                            Text(m.online ? (m.haveAt == nil ? "Connected" : "Connected, up to date") : "Offline").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Remove…") { removing = m }.secondaryButtonStyle()
+                    }
+                }
+            }
+            .confirmationDialog("Stop \(removing?.name ?? "") standing in?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+                Button("Remove", role: .destructive) { if let m = removing { act("hub/off", ["id": m.id]) } }
+            } message: {
+                Text("It deletes what it keeps of this Mac, now or when it next connects. If it is lost or stolen, replace the tunnel in Cloudflare and change your password too.")
+            }
+        }
+        if !model.standDownMissed.isEmpty {
+            Text("Not reached when this address was given up: \(model.standDownMissed.joined(separator: ", ")). One that was connected until just before may take it over; stop that on the Mac itself.")
+                .font(.callout).foregroundStyle(.red)
+        }
+        if let m = message ?? (s.hubProblem.isEmpty ? nil : s.hubProblem) { Text(m).font(.callout).foregroundStyle(.red) }
+    }
+
+    private func act(_ what: String, _ body: [String: String]) {
+        message = nil
+        Task {
+            do { try await model.api.standbyAct(what, body) } catch { message = error.localizedDescription }
+            model.refreshStandby()
+        }
     }
 }
 

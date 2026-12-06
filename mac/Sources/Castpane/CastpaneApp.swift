@@ -172,6 +172,8 @@ struct MenuContent: View {
         } else {
             Text("No viewer connected")
         }
+        if model.standby.active { Text("Standing in for the other Mac") }
+        ForEach(model.standby.asks) { Text("\($0.name) asks to stand in: see Settings › Other Macs") }
         if model.serverState != .running { Text("Server: \(model.serverState.summary)") }
         Divider()
         if model.address.isEmpty {
