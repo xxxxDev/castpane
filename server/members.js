@@ -54,11 +54,15 @@ function newCode() {
 }
 
 // file: data/members.json, [{id, name, hash, pairedAt}], this account's alone (0600).
-function createMembers({ file, now = () => Date.now(), helloMs = HELLO_MS, openMs = OPEN_MS, heartbeatMs = 30000 } = {}) {
+// standingIn: this server stands in for the hub (docs/multi-mac.md): {self, rank}, self the
+// member this Mac itself is there. standby: what a member says about standing in, and its link
+// coming up (server/standbyHub.js), set later by whoever made that.
+function createMembers({ file, standingIn = null, now = () => Date.now(), helloMs = HELLO_MS, openMs = OPEN_MS, heartbeatMs = 30000 } = {}) {
   let list = load();
   const codes = new Map();
   const links = new Map();
   const waiting = new Map(), queue = new Set();
+  let standby = null;
   let failMinute = 0, joinFails = new Map();
   const minute = () => { const m = Math.floor(now() / 60000); if (m !== failMinute) { failMinute = m; joinFails = new Map(); } };
   const joinsBlocked = (ip) => { minute(); let all = 0; for (const n of joinFails.values()) all += n; return all >= JOIN_FAILS_PER_MINUTE || (joinFails.get(ip) || 0) >= JOIN_FAILS_PER_ADDRESS; };
@@ -142,6 +146,7 @@ function createMembers({ file, now = () => Date.now(), helloMs = HELLO_MS, openM
       if (m.t === 'status') { if (!link.ended) link.running = m.running === true; return; }
       if (m.t === 'opened' || m.t === 'failed' || m.t === 'closed') return link.answer(m);
       if (m.t === 'used') return link.used(m);
+      if (m.t === 'standby') { if (!link.ended) standby?.onMessage(link.id, m); return; }
       out('unknown message');
     });
     function first(raw, binary) {
@@ -166,9 +171,12 @@ function createMembers({ file, now = () => Date.now(), helloMs = HELLO_MS, openM
       }
       if (m?.t === 'hello' && typeof m.id === 'string' && typeof m.secret === 'string') {
         const member = list.find((x) => x.id === m.id);
-        if (!member || !sameHash(member.hash, sha(m.secret))) return refused('hello-refused');
+        // A server standing in may not know a Mac that joined since: not a word of its removal.
+        if (!member || !sameHash(member.hash, sha(m.secret))) return standingIn ? out('standing in') : refused('hello-refused');
+        // This Mac's own link to the hub, come round to itself: the hub is still away.
+        if (standingIn && member.id === standingIn.self) { send({ t: 'standing-in' }); return out('standing in'); }
         // notes: this hub takes the member's word of what a direct link was used for.
-        send({ t: 'welcome', notes: 1 });
+        send({ t: 'welcome', notes: 1, ...(standingIn ? { standby: true, rank: standingIn.rank } : {}) });
         return welcome(member.id, m.name, m.direct === 1);
       }
       out('no hello');
@@ -182,6 +190,7 @@ function createMembers({ file, now = () => Date.now(), helloMs = HELLO_MS, openM
       link = makeLink(id, ws, send, out);
       link.direct = direct;
       links.set(id, link);
+      standby?.online(id);
     }
   }
 
@@ -189,7 +198,7 @@ function createMembers({ file, now = () => Date.now(), helloMs = HELLO_MS, openM
   function makeLink(id, ws, send, out) {
     let gen = 0, pending = null, closed = false, bytes = 0, bytesStart = now();
     const link = {
-      id, running: false, session: null,
+      id, running: false, session: null, send,
       // Ended: its session too, and nothing it sends counts any more.
       end() { if (closed) return; closed = true; link.ended = true; link.running = false; link.session?.destroy(); },
       close(reason) { link.end(); out(reason); },
@@ -259,6 +268,11 @@ function createMembers({ file, now = () => Date.now(), helloMs = HELLO_MS, openM
       return { code, expiresAt: new Date(now() + CODE_MS).toISOString() };
     },
     list: () => list.map((m) => ({ id: m.id, name: m.name, local: false, online: links.has(m.id), running: !!links.get(m.id)?.running })),
+    setStandby(s) { standby = s; },
+    online: (id) => links.has(id),
+    linkOf: (id) => links.get(id) || null,
+    // A message on a member's link; false when it has none now.
+    send(id, o) { const l = links.get(id); if (!l || l.ended) return false; l.send(o); return true; },
     has: (id) => list.some((m) => m.id === id),
     direct: (id) => !!links.get(id)?.direct,
     name: (id) => list.find((m) => m.id === id)?.name || '',
@@ -270,6 +284,8 @@ function createMembers({ file, now = () => Date.now(), helloMs = HELLO_MS, openM
       if (!save()) { list = old; throw Object.assign(new Error('The list of Macs could not be saved'), { status: 500 }); }
       links.get(id)?.close('removed');
       links.delete(id);
+      // It may no longer stand in either.
+      standby?.check();
       return true;
     },
     // The session stream for a remote session on member `id`; by: who is viewing.

@@ -19,7 +19,10 @@ const { randomBytes } = require('node:crypto');
 
 const home = path.resolve(process.env.CASTPANE_HOME || path.join(os.homedir(), 'Library', 'Application Support', 'Castpane'));
 process.env.CASTPANE_HOME = home;
-const data = path.join(home, 'data');
+// CASTPANE_DATA and CASTPANE_STANDBY=1: a server standing in for another Mac's
+// (server/standbyMember.js), with that Mac's data in a folder of its own.
+const data = process.env.CASTPANE_DATA ? path.resolve(process.env.CASTPANE_DATA) : path.join(home, 'data');
+const standIn = process.env.CASTPANE_STANDBY === '1';
 const privateDir = (dir) => { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); fs.chmodSync(dir, 0o700); };
 privateDir(home); privateDir(data);
 // The secret that signs sign-ins. Accounts without it would get a new one, and every
@@ -61,7 +64,8 @@ if (!fs.existsSync(pushKeys)) {
   const vapid = require('web-push').generateVAPIDKeys();
   fs.writeFileSync(pushKeys, JSON.stringify({ VAPID_PUBLIC_KEY: vapid.publicKey, VAPID_PRIVATE_KEY: vapid.privateKey, PUSH_SUBSCRIPTION_ENCRYPTION_KEY: randomBytes(32).toString('base64'), PUSH_SUBSCRIPTION_HMAC_KEY: randomBytes(32).toString('hex') }), { mode: 0o600, flag: 'wx' });
 }
-Object.assign(process.env, JSON.parse(fs.readFileSync(pushKeys, 'utf8')), { VAPID_SUBJECT: site.publicIsHttps() ? site.publicOrigin() : 'mailto:castpane@example.invalid' });
+// Only push keys: nothing else of this process is set by that file.
+Object.assign(process.env, Object.fromEntries(Object.entries(JSON.parse(fs.readFileSync(pushKeys, 'utf8'))).filter(([k, v]) => /^(VAPID|PUSH_SUBSCRIPTION)_[A-Z_]+$/.test(k) && typeof v === 'string')), { VAPID_SUBJECT: site.publicIsHttps() ? site.publicOrigin() : 'mailto:castpane@example.invalid' });
 
 const { ensureLocalToken, createLocalRoutes } = require('./localApi');
 ensureLocalToken(home);
@@ -99,11 +103,21 @@ async function main() {
   let relay = null;
   // The other Macs that joined this one (server/members.js), and this Mac's own link
   // when it joined another (server/memberLink.js).
-  const members = require('./members').createMembers({ file: path.join(data, 'members.json') });
-  const memberLink = require('./memberLink').createMemberLink({ home, connectHost: () => remote.connectHost({ home }), tokenOf: () => remote.readHostToken(home), running: () => remote.hostRunning(home) });
+  // Standing in (docs/multi-mac.md): as the server that does (run: who it stands in for), or
+  // on an ordinary one what may stand in for it and what it stands in for.
+  const { createStandbyHub, createWhoRoute } = require('./standbyHub');
+  const run = standIn ? JSON.parse(require('./standbyFiles').readPrivate(path.join(data, 'standby-run.json'))) : null;
+  if (standIn && !(run && /^[0-9a-f]{12}$/.test(run.self) && /^[0-9a-f]{64}$/.test(run.group) && Number.isInteger(run.rank))) throw new Error('standby-run.json does not say who this stands in for');
+  const members = require('./members').createMembers({ file: path.join(data, 'members.json'), standingIn: run && { self: run.self, rank: run.rank } });
+  const standbyHub = standIn ? null : createStandbyHub({ home, data, members, stores: require('./stores'), origin: () => site.publicOrigin(), endSignIn: (h) => require('./liveUpdates').endSignIn(h) });
+  if (standbyHub) members.setStandby(standbyHub);
+  const standbyMember = standIn ? null : require('./standbyMember').createStandbyMember({ home, port: site.servicePort() + 10, running: () => remote.hostRunning(home), name: () => os.hostname().replace(/\.local$/, ''), local: require('./localApi').standInClient({ home }) });
+  const memberLink = standIn ? null : require('./memberLink').createMemberLink({ home, connectHost: () => remote.connectHost({ home }), tokenOf: () => remote.readHostToken(home), running: () => remote.hostRunning(home), standby: standbyMember });
   const app = require('./app').createApp({
-    remoteRoutes: (a, opts) => remote.installRemoteRoutes(a, { ...opts, members }),
-    localRoutes: createLocalRoutes({ home, version, memberLink, remote: { viewer: () => relay?.viewer() || memberLink.viewer(), endViewer: async (r) => { const here = relay ? await relay.endViewer(r) : false; return memberLink.endViewer() || here; } } }),
+    standIn,
+    standbyRoute: createWhoRoute({ group: () => (run ? run.group : standbyHub.group()), who: () => (run ? 'standby' : 'hub'), onAsked: () => { if (run) process.send?.({ t: 'asked' }); } }),
+    remoteRoutes: (a, opts) => remote.installRemoteRoutes(a, { ...opts, members, standingIn: run }),
+    localRoutes: createLocalRoutes({ home, version, memberLink, standbyHub, standbyMember, remote: { viewer: () => relay?.viewer() || memberLink?.viewer() || standbyMember?.viewer() || null, endViewer: async (r) => { const here = relay ? await relay.endViewer(r) : false; const there = standbyMember ? await standbyMember.endViewer().catch(() => false) : false; return memberLink?.endViewer() || here || there; } } }),
   });
   const push = getDefaultPushService();
   // Every admin is told when a remote session opens: who, and from where.
@@ -119,8 +133,8 @@ async function main() {
     onListening: () => console.log(`Castpane ${version}: http://127.0.0.1:${site.servicePort()}${site.publicOrigin() ? ` (public: ${site.publicOrigin()})` : ''}`),
     product(server) {
       push.start();
-      relay = remote.installRemote(server, { members, onOpen: (o) => { announceOpen(o).catch((e) => console.error('remote: notification not sent:', e.message)); } });
-      return { stop() { push.stop(); relay.close(); members.close(); memberLink.close(); return 0; } };
+      relay = remote.installRemote(server, { members, standingIn: run, onOpen: (o) => { announceOpen(o).catch((e) => console.error('remote: notification not sent:', e.message)); } });
+      return { stop() { push.stop(); relay.close(); members.close(); memberLink?.close(); standbyHub?.close(); standbyMember?.close(); return 0; } };
     },
   }).stop;
 }

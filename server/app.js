@@ -24,7 +24,7 @@ const {
   JSON_BODY_LIMIT,
 } = require('./middlewares/requestGuards');
 
-const { PRODUCT, isAllowedHost, isHttpsHost, servicePort, publicOrigin } = require('./siteConfig');
+const { PRODUCT, isAllowedHost, isHttpsHost, publicOrigin } = require('./siteConfig');
 // A wrong setting stops the service at start, not at the first request.
 publicOrigin();
 // CASTPANE_WEB_DIST: the built PWA. Castpane.app passes Contents/Resources/web; a
@@ -73,7 +73,21 @@ function contentSecurityPolicy(host) {
   ].map((line) => [line, ...(PRODUCT.cspExtraSources[line.split(' ')[0]] || [])].join(' ')).join('; ');
 }
 
-function createApp({ remoteRoutes = null, localRoutes = null } = {}) {
+// standIn: this server stands in for another Mac's while that is away (docs/multi-mac.md).
+// Sign-in and Remote work; what would change the account is the hub's own to keep.
+const STAND_IN_ALLOWED = [
+  ['POST', /^\/auth\/(login(\/code|\/start)?|logout|passkey\/(start|finish)|qr\/start|qr\/[A-Za-z0-9_-]+\/decide)$/],
+  // The page says its notifications again at each start: kept for as long as this one serves.
+  ['PUT', /^\/push\/subscription$/],
+  ['DELETE', /^\/auth\/sessions\/[^/]+$/],
+  ['POST', /^\/remote\/pass(\/passkey|\/check|\/end)?$/],
+];
+function refuseInStandIn(req, res, next) {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS' || STAND_IN_ALLOWED.some(([m, p]) => m === req.method && p.test(req.path))) return next();
+  res.status(423).json({ message: 'Another Mac stands in for this one: this can be changed once it is back', code: 'STANDING_IN' });
+}
+
+function createApp({ remoteRoutes = null, localRoutes = null, standbyRoute = null, standIn = false } = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -94,6 +108,10 @@ function createApp({ remoteRoutes = null, localRoutes = null } = {}) {
   // before anything that expects a browser (Origin, CSRF, cookies). Never audited with
   // the token, never counted as a refused browser request.
   if (localRoutes) app.use('/api/local', localRoutes);
+
+  // A Mac that may stand in for this one, and this one, proving which answers the address
+  // (server/standbyHub.js): no browser, no session; nothing without the key both hold.
+  if (standbyRoute) app.post('/api/standby/who', rateLimit({ windowMs: 60 * 1000, max: 60 }), standbyRoute);
 
   // Requests the site's guards turned away, counted a day for the admin's security
   // page (services/securityLog.js): not signed in, rate-limited, refused.
@@ -161,7 +179,8 @@ function createApp({ remoteRoutes = null, localRoutes = null } = {}) {
   // A remote pass is a password (and code) check: capped like a sign-in.
   app.use('/api/remote/pass', rateLimit({ windowMs: 15 * 60 * 1000, max: 30 }));
 
-  app.get('/api/health', (req, res) => res.json({ ok: true, service: 'castpane', port: Number(servicePort()) }));
+  if (standIn) app.use('/api', refuseInStandIn);
+  app.get('/api/health', (req, res) => res.json({ ok: true, service: 'castpane' }));
   app.use('/api/auth', authRoutes);
   app.use('/api/push', pushRoutes);
   app.use('/api/admin/security', require('./routes/adminSecurityRoutes'));

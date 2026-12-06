@@ -44,7 +44,14 @@ function ensureLocalToken(home) {
 // server removed (reason 'not-an-admin', authController.removeMembers, or 'one-account',
 // keepOneAccount), newest first, from the end of the
 // audit log (the last 2 MB of it: a week's log is rotated away by logRotation.js).
+// What a server standing in on this Mac logged (its own file beside) is told with it.
 function readActivity({ limit = 50, file = AUDIT_LOG } = {}) {
+  const there = path.join(path.dirname(file), 'standby-audit.log');
+  const own = readLog({ limit, file });
+  if (file === there || !fs.existsSync(there)) return own;
+  return [...own, ...readLog({ limit, file: there })].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)).slice(0, limit);
+}
+function readLog({ limit, file }) {
   let text = '';
   try {
     const fd = fs.openSync(file, 'r');
@@ -162,7 +169,7 @@ async function findWizardName({ file = AUDIT_LOG, budget = SCAN_MAX } = {}) {
 // home: CASTPANE_HOME. remote: what installRemote returned (viewer, endViewer).
 // sessionCount(): live sign-ins. version: this server's version.
 // memberLink: this Mac's link to another Mac it joined (server/memberLink.js).
-function createLocalRoutes({ home, remote, version, memberLink = null, auth = require('./controllers/authController'), usersDB = require('./stores').usersDB, sessionsDB = require('./stores').sessionsDB, publicOrigin = () => require('./siteConfig').publicOrigin(), loopbackHosts = () => require('./siteConfig').loopbackPorts().flatMap((p) => [`127.0.0.1:${p}`, `localhost:${p}`]), activity = readActivity, wizardName = findWizardName }) {
+function createLocalRoutes({ home, remote, version, memberLink = null, standbyHub = null, standbyMember = null, auth = require('./controllers/authController'), usersDB = require('./stores').usersDB, sessionsDB = require('./stores').sessionsDB, publicOrigin = () => require('./siteConfig').publicOrigin(), loopbackHosts = () => require('./siteConfig').loopbackPorts().flatMap((p) => [`127.0.0.1:${p}`, `localhost:${p}`]), activity = readActivity, wizardName = findWizardName }) {
   const token = () => ensureLocalToken(home);
   const router = express.Router();
   router.use((req, res, next) => {
@@ -200,6 +207,8 @@ function createLocalRoutes({ home, remote, version, memberLink = null, auth = re
     return wizardScan.catch(() => null);
   };
   const forgetWizard = () => { wizardScan = null; };
+  // A server standing in only says who views and ends that: accounts are the hub's.
+  if (process.env.CASTPANE_STANDBY === '1') router.use((req, res, next) => (['/status', '/end-viewer'].includes(req.path) ? next() : res.status(404).json({ message: 'Not found' })));
   router.post('/setup', async (req, res) => {
     try { const user = await auth.createFirstAdmin(req.body || {}); forgetWizard(); res.status(201).json({ user }); }
     catch (e) { res.status(e.status || 500).json({ message: e.status ? e.message : 'Error', ...(e.code ? { code: e.code } : {}) }); }
@@ -247,10 +256,43 @@ function createLocalRoutes({ home, remote, version, memberLink = null, auth = re
     try { res.json(await memberLink.join(req.body?.hub, req.body?.code)); } catch (e) { res.status(e.status || 500).json({ message: e.status ? e.message : 'Error', ...(e.code ? { code: e.code } : {}) }); }
   });
   router.post('/member/leave', (req, res) => { memberLink?.leave(); res.json({ ok: true }); });
+  // Standing in (docs/multi-mac.md): turned on, compared and allowed here alone, at each Mac.
+  router.get('/standby', (req, res) => res.json({ hub: standbyHub?.status() || null, member: standbyMember?.status() || null }));
+  const act = (path, fn) => router.post(`/standby/${path}`, async (req, res) => {
+    try { res.json({ ok: true, ...(await fn(req.body || {})) }); } catch (e) { if (!e.status) console.error('standby:', e.message); sayError(res, e); }
+  });
+  if (standbyHub) {
+    act('hub/allow', (b) => standbyHub.allow(String(b.id), String(b.digits)));
+    act('hub/refuse', (b) => { standbyHub.refuse(String(b.id)); });
+    act('hub/off', (b) => { standbyHub.off(String(b.id)); });
+    act('hub/stand-down', () => standbyHub.standDown());
+  }
+  if (standbyMember) {
+    act('ask', () => { standbyMember.ask(); });
+    act('allow', (b) => { standbyMember.allow(String(b.digits)); });
+    act('cancel', () => { standbyMember.cancel(); });
+    act('off', async () => { await standbyMember.off(); });
+    // The app says whether the tunnel runs; answered whether it should.
+    act('tunnel', (b) => ({ run: standbyMember.tunnel(b.running === true) }));
+  }
   router.use((req, res) => res.status(404).json({ message: 'Not found' }));
   // eslint-disable-next-line no-unused-vars
   router.use((err, req, res, next) => { console.error('local api:', err.message); res.status(err.status || 500).json({ message: err.status ? err.message : 'Error' }); });
   return router;
 }
 
-module.exports = { createLocalRoutes, ensureLocalToken, readActivity, findWizardName };
+// The app's own channel on the server this one started to stand in (server/standbyMember.js):
+// who views through it, and ending that.
+function standInClient({ home }) {
+  const ask = async (port, method, p) => {
+    const r = await fetch(`http://127.0.0.1:${port}/api/local/${p}`, { method, headers: { authorization: `Bearer ${ensureLocalToken(home)}`, ...(method === 'POST' ? { 'content-type': 'application/json' } : {}) }, ...(method === 'POST' ? { body: '{}' } : {}), signal: AbortSignal.timeout(5000) });
+    if (!r.ok) throw new Error(`answered ${r.status}`);
+    return r.json();
+  };
+  return {
+    viewer: async (port) => (await ask(port, 'GET', 'status')).viewer || null,
+    endViewer: async (port) => !!(await ask(port, 'POST', 'end-viewer')).ended,
+  };
+}
+
+module.exports = { createLocalRoutes, standInClient, ensureLocalToken, readActivity, findWizardName };

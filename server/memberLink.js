@@ -22,6 +22,8 @@ const STOPPED_MS = 5 * 60 * 1000;
 const FRAME_MAX = 2 * 1024 * 1024;
 // A frame from this Mac's capture core (the core's own bound; the hub takes at most 8 MiB).
 const CORE_MAX = 64 * 1024 * 1024;
+// How soon to look again for the hub while this Mac stands in for it.
+const STANDING_IN_MS = 15000;
 const LINK_MESSAGES = new Set(['rtc-offer', 'rtc-candidate', 'rtc-close', 'echo']);
 
 const frame = (kind, payload) => { const h = Buffer.alloc(5); h[0] = kind; h.writeUInt32BE(payload.length, 1); return Buffer.concat([h, payload]); };
@@ -37,8 +39,9 @@ function hubOrigin(text) {
 
 // home: CASTPANE_HOME. connectHost() and tokenOf(): this Mac's capture core
 // (server/remote.js). running(): whether its socket is there.
-function createMemberLink({ home, file = path.join(home, 'data', 'member.json'), connectHost, tokenOf, running, name = () => os.hostname().replace(/\.local$/, ''), retryMs = [1000, 60000], timeoutMs = 10000, heartbeatMs = 30000, onChange = () => {} } = {}) {
+function createMemberLink({ home, file = path.join(home, 'data', 'member.json'), connectHost, tokenOf, running, name = () => os.hostname().replace(/\.local$/, ''), retryMs = [1000, 60000], standby = null, timeoutMs = 10000, heartbeatMs = 30000, onChange = () => {} } = {}) {
   let config = load(), ws = null, state = config ? 'connecting' : 'off', retry = null, delay = retryMs[0], session = null, poll = null, wasRunning = null, stopped = false;
+  let linkedTo = null;
   let blockedUntil = 0, joinGen = 0, hubNotes = false, auditMinute = 0, audited = 0;
   const mayAudit = () => { const m = Math.floor(Date.now() / 60000); if (m !== auditMinute) { auditMinute = m; audited = 0; } return ++audited <= 30; };
   const blocked = () => Date.now() < blockedUntil;
@@ -239,7 +242,7 @@ function createMemberLink({ home, file = path.join(home, 'data', 'member.json'),
     set('connecting');
     const sock = new WebSocket(memberUrl(config.hub), { handshakeTimeout: timeoutMs, maxPayload: 2 * 1024 * 1024 });
     ws = sock;
-    let welcomed = false;
+    let welcomed = false, standingIn = false;
     sock.on('open', () => sendJson(sock, { t: 'hello', id: config.id, secret: config.secret, name: name(), direct: 1 }));
     // A link the hub no longer has, with nothing said about it (a restart behind a tunnel),
     // stayed "connected" here and never came back: a ping each while, and no answer by the
@@ -255,9 +258,12 @@ function createMemberLink({ home, file = path.join(home, 'data', 'member.json'),
         return fromHub(session, raw.subarray(4));
       }
       let m; try { m = JSON.parse(raw.toString()); } catch { return; }
-      if (m?.t === 'welcome') { welcomed = true; hubNotes = m.notes === 1; delay = retryMs[0]; set('connected'); wasRunning = null; report(); return; }
-      if (m?.t === 'refused') { set('removed'); stopped = true; return; }
+      // standby: another Mac answers for the hub (docs/multi-mac.md).
+      if (m?.t === 'welcome') { welcomed = true; linkedTo = m.standby === true ? 'standby' : 'hub'; hubNotes = m.notes === 1; delay = retryMs[0]; set('connected'); wasRunning = null; report(); standby?.linked({ standby: m.standby === true, rank: m.rank }); return; }
+      if (m?.t === 'standing-in') { standingIn = true; return; }
+      if (m?.t === 'refused') { set('removed'); stopped = true; standby?.forget('removed'); return; }
       if (!welcomed) return;
+      if (m?.t === 'standby') { if (linkedTo === 'hub') standby?.onMessage(m); return; }
       if (m?.t === 'open' && Number.isInteger(m.n) && m.n >= 0 && m.n <= 0xffffffff) openSession(m.n, m.by);
       else if (m?.t === 'close' && session?.n === m.n) endSession(false);
     });
@@ -265,9 +271,11 @@ function createMemberLink({ home, file = path.join(home, 'data', 'member.json'),
     sock.on('close', () => {
       clearInterval(beat);
       if (ws !== sock) return;
-      ws = null; endSession(false);
+      ws = null; linkedTo = null; endSession(false);
       if (stopped || !config) return;
       set('connecting');
+      // While this Mac itself stands in, each try is also a look for the hub: kept short.
+      if (standingIn || standby?.serving()) delay = Math.min(delay, STANDING_IN_MS);
       retry = setTimeout(connect, delay);
       delay = Math.min(delay * 2, retryMs[1]);
     });
@@ -277,7 +285,11 @@ function createMemberLink({ home, file = path.join(home, 'data', 'member.json'),
     if (now !== wasRunning) { wasRunning = now; sendJson(ws, { t: 'status', running: now }); }
   }
 
-  if (config) { connect(); }
+  // What server/standbyMember.js says by this link, while it is up with the hub itself.
+  function attach() {
+    standby?.attach({ id: () => config?.id || '', hub: () => config?.hub || '', primary: () => linkedTo === 'hub' && state === 'connected', say: (o) => { if (linkedTo !== 'hub' || ws?.readyState !== 1) return false; sendJson(ws, o); return true; } });
+  }
+  if (config) { attach(); connect(); }
   poll = setInterval(() => { if (ws && state === 'connected') report(); }, 3000);
   poll.unref?.();
 
@@ -313,9 +325,11 @@ function createMemberLink({ home, file = path.join(home, 'data', 'member.json'),
           if (m?.t === 'joined' && typeof m.id === 'string' && typeof m.secret === 'string' && /^[0-9a-f]{12}$/.test(m.id) && /^[0-9a-f]{64}$/.test(m.secret)) {
             endSession(); stopped = true; try { ws?.close(); } catch { /* gone */ } ws = null;
             config = { hub: origin, id: m.id, secret: m.secret, hubName: new URL(origin).hostname };
+            standby?.forget('joined again');
             try { save(config); } catch (e) { config = null; return done(Object.assign(new Error(`Could not keep the link: ${e.message}`), { status: 500, code: 'NOT_SAVED' })); }
             stopped = false; delay = retryMs[0];
             done(null, { hub: origin });
+            attach();
             connect();
           }
         });
@@ -326,8 +340,9 @@ function createMemberLink({ home, file = path.join(home, 'data', 'member.json'),
     // Leaves the hub: the link closes and what it kept is deleted.
     leave() {
       joinGen++; stopped = true; clearTimeout(retry);
+      standby?.off();
       endSession(); const sock = ws; ws = null; try { sock?.close(); } catch { /* gone */ }
-      config = null;
+      config = null; linkedTo = null;
       try { fs.unlinkSync(file); } catch { /* none */ }
       set('off');
     },

@@ -180,7 +180,7 @@ function connectHost({ home = HOME() } = {}) {
 const sharedPasses = createPasses();
 
 // members: server/members.js, the other Macs (docs/multi-mac.md), or null for this Mac alone.
-function installRemoteRoutes(app, { verifyToken, auth = require('./controllers/authController'), passes = sharedPasses, home = HOME, members = null, publicOrigin = () => require('./siteConfig').publicOrigin(), trustedOf = () => require('./services/trustedDevices').sharedTrustedDevices(), usersOf = () => require('./stores').usersDB } = {}) {
+function installRemoteRoutes(app, { verifyToken, auth = require('./controllers/authController'), passes = sharedPasses, home = HOME, members = null, standingIn = null, publicOrigin = () => require('./siteConfig').publicOrigin(), trustedOf = () => require('./services/trustedDevices').sharedTrustedDevices(), usersOf = () => require('./stores').usersDB } = {}) {
   const trust = require('./services/trustedDevices');
   const { isHttpsRequest } = require('./middlewares/requestGuards');
   const setTrustCookie = (req, res, value, expiresAt) => res.cookie(trust.COOKIE, value, trust.cookieOptions(isHttpsRequest(req), Math.max(0, expiresAt - Date.now())));
@@ -204,7 +204,15 @@ function installRemoteRoutes(app, { verifyToken, auth = require('./controllers/a
   const chain = [verifyToken, adminOnly, (req, res, next) => { res.set('Cache-Control', 'private, no-store'); next(); }];
   // The machines the page lists: this Mac, then the others that joined it.
   app.get('/api/remote/machines', ...chain, (req, res) => {
-    res.json({ machines: [{ id: 'local', name: os.hostname().replace(/\.local$/, ''), local: true, online: true, running: hostRunning(home()) }, ...(members ? members.list() : [])], canAdd: !!members });
+    const name = os.hostname().replace(/\.local$/, ''), running = hostRunning(home());
+    // Standing in, each Mac keeps the name it has in the hub's list: the hub away, this one as
+    // the member it is there.
+    if (standingIn) {
+      const here = { id: standingIn.self, name, local: false, online: true, running };
+      const list = members.list();
+      return res.json({ machines: [{ id: 'local', name: standingIn.hubName || 'Mac', local: false, online: false, running: false }, ...(list.some((m) => m.id === here.id) ? list.map((m) => (m.id === here.id ? here : m)) : [here, ...list])], canAdd: false, standingIn: { name, hubName: standingIn.hubName } });
+    }
+    res.json({ machines: [{ id: 'local', name, local: true, online: true, running }, ...(members ? members.list() : [])], canAdd: !!members });
   });
   if (members) {
     // A one-time code for another Mac to join with, and this hub's address for it. Only
@@ -325,7 +333,7 @@ function installRemoteRoutes(app, { verifyToken, auth = require('./controllers/a
 // onOpen({username, ip}): a viewer was let in (server/start.js tells the admins).
 // signOut(userId, token): that sign-in ends, as when it is signed out from the
 // account's device list (the app's "Stop sharing now").
-function installRemote(server, { passes = sharedPasses, connect = connectHost, members = null, tokenOf = readHostToken, onOpen = () => {}, tickMs = 5000, pingMs = 15000, secret = () => process.env.JWT_SECRET, principalOf = resolveLivePrincipal, allowedSocket = (req) => require('./siteConfig').isAllowedSocket(req), signOut = (userId, token) => require('./controllers/authController').endSession(userId, token) } = {}) {
+function installRemote(server, { passes = sharedPasses, connect = connectHost, members = null, standingIn = null, tokenOf = readHostToken, onOpen = () => {}, tickMs = 5000, pingMs = 15000, secret = () => process.env.JWT_SECRET, principalOf = resolveLivePrincipal, allowedSocket = (req) => require('./siteConfig').isAllowedSocket(req), signOut = (userId, token) => require('./controllers/authController').endSession(userId, token) } = {}) {
   // A page's message is small, but for clipboard-set: 100 000 UTF-16 units, at most six
   // bytes each as JSON (\u0000), well within the capture core's 1 MiB frame.
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
@@ -353,7 +361,8 @@ function installRemote(server, { passes = sharedPasses, connect = connectHost, m
       const pass = url.searchParams.get('pass');
       if (!passes.check(pass, principal.id, token)) return reject(403);
       // This Mac, or another that joined it.
-      const machine = url.searchParams.get('machine') || 'local';
+      let machine = url.searchParams.get('machine') || 'local';
+      if (standingIn) { if (machine === 'local') return reject(404); if (machine === standingIn.self) machine = 'local'; }
       if (machine !== 'local' && !members?.has(machine)) return reject(404);
       if (socket.destroyed) return;
       wss.handleUpgrade(req, socket, head, (ws) => serve(ws, { principal, token, pass, machine, ip: resolveClientIp(req) }));
