@@ -8,7 +8,9 @@
     </f7-navbar>
     <p class="remote-note">{{ ct('把 Mac 上開著的 App 當成這台裝置的 App 來用，或看整個螢幕。開始前要再驗證一次（有通行密鑰就用密鑰，沒有就輸入密碼），8 小時內不用再驗證。') }}</p>
     <f7-block v-if="!supported" class="remote-error" role="alert">{{ ct('這個瀏覽器不支援影片解碼（WebCodecs），請改用新版的 Edge、Chrome 或 Safari。') }}</f7-block>
-    <f7-block v-if="error" class="remote-error" role="alert">{{ error }}</f7-block>
+    <!-- With the server out of reach the note above the page says so (App.vue); the raw
+         network error is not repeated here. -->
+    <f7-block v-if="error && !connectionTrouble" class="remote-error" role="alert">{{ error }}</f7-block>
 
     <f7-block-title>{{ ct('連線到 Mac') }}</f7-block-title>
     <div class="remote-tiles">
@@ -298,6 +300,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, nextTi
 import { f7 } from 'framework7-vue';
 import { ct } from '../js/text.js';
 import { api } from '../js/api.js';
+import { connectionTrouble } from '../js/auth.js';
 import { adminProblem, withAdminAgain } from '../js/adminAgain.js';
 import { passkeysWork, passkeyAgain, cancelled } from '../js/passkeys.js';
 import { viewportBroken } from '../js/visibleHeight.js';

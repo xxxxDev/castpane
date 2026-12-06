@@ -7,6 +7,9 @@
   />
 
   <f7-app v-else v-bind="f7params" :dark="theme==='dark'">
+    <!-- The server cannot be reached: the app stays usable with what it shows, and says so
+         until a check gets through (js/auth.js connectionTrouble). -->
+    <div v-if="connectionTrouble && currentUser" class="connection-note" role="status"><i class="f7-icons">wifi_slash</i>{{ t('connectionTrouble') }}</div>
     <!-- Auth gate: everything behind login -->
     <f7-login-screen :opened="!authLoading && !currentUser" :animate="false">
       <login-page></login-page>
@@ -130,7 +133,7 @@ import LoginPage from './pages/LoginPage.vue';
 import { t } from './js/i18n.js';
 import { ct } from './js/text.js';
 import { sidebarFolded, sidebarAuto, sidebarRail, sidebarNarrow, setSidebarFolded, peekSidebar } from './js/sidebarState.js';
-import { api, authLoading, currentUser, verifyAuth, signedInByQr, rereadAccount } from './js/auth.js';
+import { api, authLoading, currentUser, verifyAuth, signedInByQr, rereadAccount, connectionTrouble } from './js/auth.js';
 import { createPresenceHeartbeat } from './js/presence-heartbeat.js';
 import { resubscribeIfRotated, setPushAccount } from './js/push.js';
 import { activeTab, setActiveTab } from './js/tab-session.js';
@@ -517,6 +520,15 @@ const f7params = {
 .panel-update {margin:0;}
 .tab-link { position: relative; overflow: visible; }
 /* The new-version icon stays white like the rest of the sidebar. */
+.connection-note {
+  position: fixed; z-index: 13500; left: 50%; transform: translateX(-50%);
+  /* Just below the navbar row, where the app's notices sit, so it covers none of its buttons. */
+  top: calc(var(--f7-safe-area-top, 0px) + var(--f7-navbar-height, 54px) + 8px); max-width: calc(100% - 32px);
+  display: flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 999px;
+  background: rgba(255, 159, 10, 0.96); color: #1c1c1e; font-size: 13px; font-weight: 600; line-height: 18px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25); pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.connection-note .f7-icons { font-size: 15px; }
 .loading-block {
   min-height: 100%;
   display: flex;

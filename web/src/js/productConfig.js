@@ -20,6 +20,7 @@ export const PRODUCT = Object.freeze({
     sidebarFolded: 'castpane-sidebar-folded', // sidebarState.js
     sidebarAuto: 'castpane-sidebar-auto', // sidebarState.js
     language: 'castpane-lang', // i18n.js
+    signedIn: 'castpane-signed-in', // auth.js: the account last seen signed in, no token
   }),
   // push.js: the kinds of notification a device has before it says otherwise
   // (server/pushEvents.js).
