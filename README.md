@@ -140,7 +140,8 @@ back, with touch modes made for a small screen.
   each Mac. A phone has no CastpaneOS: its screen is too small for a desk of windows.
 - **Several Macs, one web app.** Other Macs join this one with a one-time code and show up
   beside it on the Remote page. They need no address or account of their own
-  ([docs/multi-mac.md](docs/multi-mac.md)).
+  ([docs/multi-mac.md](docs/multi-mac.md)). With your own domain, one of them can stand in when
+  the main Mac is offline: same address, same sign-in, given back when it returns.
 - **The clipboard both ways.** Copy the Mac's clipboard to the phone, or paste the phone's
   where the Mac's cursor is in one press. What a password manager marks hidden is never sent;
   each use is in Activity (a use by the direct link to a Mac that joined this one is in that

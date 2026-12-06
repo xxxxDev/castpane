@@ -147,6 +147,8 @@ Everything lives in `~/Library/Application Support/Castpane/` (mode `0700`).
 | `data/security-log.json` | 0600        | Sign-in attempts, blocks                                                                                                                        | The server                                               |
 | `cloudflared/`           | 0700        | Your Cloudflare certificate and the tunnel's credentials (own-domain mode)                                                                      | The app, cloudflared                                     |
 | `logs/`                  | 0700        | `server.log`, `cloudflared.log`                                                                                                                 | The app                                                  |
+| `standby/`               | 0700 / 0600 | On a Mac that stands in for another: the copy of that Mac's sign-in data, keys and tunnel credentials, and the databases it serves with meanwhile | The server                                               |
+| `data/standby.json`      | 0600        | On a Mac others may stand in for: the key shared with each of them                                                                              | The server                                               |
 | `children/`              | 0700 / 0600 | Pid files of the Node and cloudflared runs, so a run left behind by a crash is ended at the next start                                          | The app                                                  |
 
 Losing `data/secrets.json` while the accounts remain would make every two-step secret
@@ -205,6 +207,12 @@ unreadable, so the server refuses to start in that state instead of making a new
 - **The connection's operator.** In the quick-tunnel and own-domain modes, Cloudflare
   terminates TLS: your password, session and the picture are decrypted at Cloudflare's edge.
   With Tailscale, TLS ends on your Mac.
+- **A stand-in you lose, or that is not as safe as the hub.** A Mac that stands in for another
+  (docs/multi-mac.md, off unless turned on at both) holds what that Mac needs to serve: whoever
+  controls it can read the accounts' hashes and two-step secrets, sign sessions and answer at
+  the address. Turn it on only on a Mac you would trust as the hub itself. Removing it deletes
+  the copy when it is next reached; one that is not reached keeps it, so delete or rotate the
+  tunnel in Cloudflare, change the password, sign every device out and renew two-step.
 - **A signed-in device you lose.** Its session works until it is signed out. Sign it out from
   **Settings › Devices** on another device. Remote still needs your passkey or password
   again, unless that device was trusted: remove it in **Settings › Trusted devices** too.

@@ -216,6 +216,11 @@ One Castpane with a fixed HTTPS address (own domain or Tailscale) can show other
 Remote page. On it, tap **Add another Mac**; on the other Mac, install Castpane and enter the
 address and code in **Settings › Other Macs**. See [multi-mac.md](multi-mac.md).
 
+A joined Mac can also stand in for this one when it is offline, at the same address (own domain
+only): **Settings › Other Macs › Stand In for That Mac…** on the joined Mac, then allow it on
+both. It keeps a copy of this Mac's sign-ins and tunnel; read
+[what that means](multi-mac.md#standing-in-when-the-hub-is-offline) first.
+
 ## The clipboard from afar
 
 macOS 15.4 and later ask on the Mac before an app reads the clipboard. Nobody may be there to

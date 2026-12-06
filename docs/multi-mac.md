@@ -77,6 +77,66 @@ ways, each prefixed with `n` (4 bytes), so nothing from an earlier session is mi
   the page chose; through the link and its candidates it learns the viewing device's public
   and local addresses, as the hub's own link does.
 
+## Standing in: when the hub is offline
+
+Members are opened through the hub, so without it none can be reached. A member may be turned
+into a **stand-in**: when the hub is offline, it serves the hub's own address, with the same
+sign-in, until the hub is back. Only for a hub in own-domain mode, and only when its tunnel was
+made by Castpane.
+
+**Turning it on.** On the member, Castpane › Settings › Other Macs › **Stand In for That Mac…**.
+Both Macs then show six digits; someone at each Mac allows it there, after seeing the same
+number on both. The two Macs agree on a key (X25519; the member commits to its half before it
+sees the hub's, so neither Cloudflare nor anything else between them can pick halves that show
+the same digits, beyond a guess at one in a million for each pairing begun; the hub begins at
+most 5 an hour for one Mac and 10 in all), and everything below goes sealed with it
+(AES-256-GCM, numbered so nothing is replayed) on the member's link. Nothing of this is in the
+web app or its API; only the person at each Mac can allow it.
+
+**What it keeps.** A copy of the hub's accounts, sign-ins, passkeys, two-step secrets, trusted
+devices, notification subscriptions, the list of members, the sign-in defence's record, the
+keys that go with them (`data/secrets.json`, `data/push-keys.json`) and the tunnel's
+credentials: what the hub itself needs to serve, and as sensitive. It is in `standby/` (0700,
+files 0600, not encrypted further, kept out of Time Machine) on the stand-in, and kept up to date every few seconds while the link is up. Not
+the hub's passwords in the clear (there are none), its Cloudflare certificate (`cert.pem`), its
+logs or its keychain.
+
+**Taking over.** The stand-in does so only when all of this holds: since its Castpane started, and
+since it last slept, the hub has sent it what it keeps (so one that was asleep or off while
+something was signed out on the hub does not bring it back); its link to the hub has been
+down for 45 seconds (a minute more for each stand-in before it, in the order they were turned
+on); the address answers three times in a row that Cloudflare has no connection to the tunnel
+(error 530/1033; being offline itself, or any other answer, does not count); it is sharing; and
+the hub was not turned off on purpose (below). It then starts a second server with the copy, on
+the port ten above its own, and the hub's tunnel, with the same verified cloudflared.
+
+**While it stands in**, signing in and out, and Remote to this Mac and to the members whose
+links reach it, work as usual. Everything that changes an account, a passkey, two-step, trusted
+devices, settings or the list of Macs is refused (423 `STANDING_IN`); the page says who stands
+in, and Settings, at its foot, always which Mac serves it. Sessions are in the stand-in's own Activity and
+log (`data/audit/standby-audit.log`: user names and addresses), which stay when it is turned off.
+
+**Letting go.** It stops as soon as its own link reaches the hub again; or the hub, which asks
+its own address every 20 seconds who answers (proved both ways with a key only the hub and its
+stand-ins have), finds a stand-in there, and the stand-in, stopping its tunnel for a moment, finds that the hub
+answers (not only that the hub's server runs: less and less often while the hub's tunnel is
+still down); or it finds so every 10 minutes when nobody is viewing. A viewer is disconnected then and
+opens Remote again. The web app served meanwhile is the stand-in's own, so keep both Macs on one
+version. Sign-ins ended on the stand-in are ended on the hub too; sign-ins made on
+it are not kept, and that device signs in again.
+
+**Turning it off.** **Stop Standing In…** on the stand-in, **Remove…** on the hub, removing the
+member, leaving the hub or joining another deletes the copy. Choosing another connection on
+the hub, or turning it off, tells the stand-ins first not to take over, until the hub is back
+on its own domain; Castpane names the ones it did not reach, which may take over if they were
+connected until just before. Quitting Castpane or shutting the Mac down does not: that is being offline.
+A stand-in that is lost, or removed while it is offline, still holds the copy, and may still
+take over, until it next reaches the hub: delete or rotate the tunnel in Cloudflare, change the password, sign every device out and renew two-step.
+
+**What it does not cover.** Both Macs offline at once; a hub that is on and connected but whose
+Castpane does not answer (Cloudflare then says something else); the hub's own screen while it
+is away; and Tailscale or quick-tunnel hubs.
+
 ## Limits on the hub's side
 
 - `/member` takes no cookies or pages: a message that is not the member protocol closes it.
