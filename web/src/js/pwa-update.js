@@ -8,8 +8,10 @@
 // app is bilingual; the routine is not).
 
 // Bounded and fail-open on purpose: a slow network once bricked the button for
-// 10+ dead seconds. On timeout we reload anyway and the background
-// worker checks pick the new version up afterwards.
+// 10+ dead seconds. Every wait has a deadline (4 s to find the
+// registration, 30 s for a new worker to be found and take over, 2 s for the
+// caches) and the page reloads anyway when one passes; the background worker
+// checks pick the new version up afterwards.
 export const UPDATE_TIMEOUT_MS = 4000;
 export const CACHE_TIMEOUT_MS = 2000;
 // A new worker found has to fetch every changed file before it takes over; on a slow link
