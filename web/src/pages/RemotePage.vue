@@ -1330,6 +1330,10 @@ function toggleCompose() {
 // Send types the card's text where the Mac's cursor is and presses Return, as a message is
 // sent; empty, it is Return alone. The pencil's field keeps the keyboard.
 async function sendCompose() {
+  // Kept in the field while still inside the tap: iOS brings its keyboard back only for a
+  // focus inside the user's gesture, so the one after the sending (past an await) left the
+  // keyboard down whenever the tap on the send button had taken the focus away.
+  composeField.value?.focus({ preventScroll: true });
   const s = composeText.value;
   if (!s) { tap('Enter');composeField.value?.focus({ preventScroll: true });return; }
   // Several lines go through the Mac's clipboard and ⌘V, as a paste: typed, each line break
@@ -2247,7 +2251,9 @@ function keyUp(e) {
 .remote-stage .auto-now {margin:4px 0 0;color:#30d158;}
 .remote-pill {border:0;border-radius:18px;padding:8px 16px;background:#0a84ff;color:#fff;font-size:14px;cursor:pointer;}
 .remote-arrow {position:absolute;pointer-events:none;transform:translate(-2px,-2px);filter:drop-shadow(0 1px 2px rgba(0,0,0,.6));z-index:1;}
-.remote-ring {-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;position:absolute;width:68px;height:68px;margin:-34px 0 0 -34px;border-radius:50%;border:2.5px solid rgba(255,255,255,.9);background:rgba(255,255,255,.06);box-shadow:0 0 0 1px rgba(0,0,0,.35),0 2px 10px rgba(0,0,0,.4);touch-action:none;z-index:1;}
+/* Faint while untouched: zoomed in, it sat over the lines being read. Full while a finger is on it. */
+.remote-ring {-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;position:absolute;width:68px;height:68px;margin:-34px 0 0 -34px;border-radius:50%;border:2.5px solid rgba(255,255,255,.9);background:transparent;box-shadow:0 0 0 1px rgba(0,0,0,.35),0 2px 10px rgba(0,0,0,.4);touch-action:none;z-index:1;opacity:.4;transition:opacity .15s;}
+.remote-ring.active, .remote-ring.holding {opacity:1;}
 .remote-ring.active {background:rgba(10,132,255,.55);}
 .remote-ring.holding {background:rgba(255,159,10,.65);}
 .remote-menu-label {font-size:11px;color:#8e8e93;padding:6px 12px 2px;}
