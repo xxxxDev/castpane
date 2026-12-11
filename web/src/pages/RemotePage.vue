@@ -201,7 +201,7 @@
         <RemoteWindows v-if="windowsOf" :name="windowsOfName" :icon="icons[windowsOf] || ''" :windows="windowsOfList" :current-id="current?.kind === 'window' ? current.id : null" @pick="(w) => { windowsOf = '';openWindow(w); }" @close="windowsOf = ''" :can-quit="mayQuit(windowsOfList[0])" @quit="() => { const w = windowsOfList[0];windowsOf = '';quitApp(w); }" @force-quit="() => { const w = windowsOfList[0];windowsOf = '';forceQuit(w); }"/>
         <!-- The Mac's Dock, from the handle at the left edge (a slide from that edge is "back"). -->
         <button v-if="!isTouch && macWindows && appMode !== 'home' && appMode !== 'os' && !dockOpen && !switcherOpen && !windowsOf" type="button" class="remote-dock-handle" :title="ct('Dock')" :aria-label="ct('Dock')" @pointerdown.stop @click="openDock"><span></span></button>
-        <RemoteDock v-if="dockOpen" :style="dockFoot ? {'--dock-foot': dockFoot + 'px'} : null" @app-menu="openDockMenu" :apps="dockShown" :windows="dockWindows" :others="dockOthers" :trash="dockTrash" :icons="icons" @app="(a) => { dockOpen = false;openApp(a); }" @window="(w) => { dockOpen = false;openWindow(w); }" @other="(i, o) => { dockOpen = false;openDockOther(i, o); }" @trash="dockOpen = false;openDockTrash()" @close="dockOpen = false"/>
+        <RemoteDock v-if="dockOpen" :style="dockFoot ? {'--dock-foot': dockFoot + 'px'} : null" @app-menu="openDockMenu" :apps="dockShown" :windows="dockWindows" :others="dockOthers" :trash="dockTrash" :icons="icons" @app="(a) => { dockOpen = false;openApp(a); }" @window="(w) => { dockOpen = false;openDockWindow(w); }" @other="(i, o) => { dockOpen = false;openDockOther(i, o); }" @trash="dockOpen = false;openDockTrash()" @close="dockOpen = false"/>
         <div v-show="(appMode !== 'home' && appMode !== 'os') || (appMode === 'os' && osLive)" ref="area" class="remote-area" :class="{'beside-rail': rail, 'cp-live': appMode === 'os', 'cp-waiting': appMode === 'os' && !hasPicture, 'cp-typing': osTyping}" :style="appMode === 'os' && osLive ? osBox : null" @mousedown.prevent @pointerdown="down" @pointermove="move" @pointerup="up" @pointercancel="cancel" @wheel.prevent="wheel" @gesturestart="pinchStart" @gesturechange="pinchChange">
           <canvas ref="canvas" class="remote-canvas" :class="{hidden: !hasPicture, smooth: smoothZoom}" :style="view.z > 1 ? {transform: `translate(${view.x}px, ${view.y}px) scale(${view.z})`} : null"></canvas>
           <div v-if="!hasPicture || notice" class="remote-notice">
@@ -579,6 +579,7 @@ const tappedFieldNow = (msg) => (probeAnswer?.n === probeN && !!probeAnswer.edit
 function onMessage(msg) {
   if (msg.t === 'status') {
     macWindows.value = msg.windows === true;
+    macRaise.value = msg.raise === true;
     if (macWindows.value) link?.send({ t: 'dock' });
     const missing = [!msg.screen && ct('螢幕與系統錄音'), !msg.accessibility && ct('輔助使用')].filter(Boolean);
     permission.value = missing.join('、');
@@ -1376,7 +1377,7 @@ const appTitle = computed(() => { const w = items.value.find((x) => current.valu
 function startApps(m) {
   rereadAccount(); // the key row as another device may have set it
   machineName.value = m.name || '';machineId.value = m.id || '';
-  closeWindowViews();macWindows.value = false;quitWatch = null;dockAskedFor = new Set();inPlace = new Set();dockInPlace = false;
+  closeWindowViews();macWindows.value = false;macRaise.value = false;quitWatch = null;dockAskedFor = new Set();inPlace = new Set();dockInPlace = false;
   // Back after a while away: as it was (the whole screen, the home or an app's window).
   // CastpaneOS's desk too: back on it, its top window live again.
   const backToOs = resumeMode === 'os' && osAvailable.value;
@@ -1475,6 +1476,8 @@ const dockOthers = ref([]), dockTrash = ref(false);
 // Whether the Mac knows minimize, quit and dock (its status says so): a Mac from before ends
 // the session on a request it does not know, so they are not offered there.
 const macWindows = ref(false);
+// Whether it knows raise: a window brought out of its Dock without a picture of it.
+const macRaise = ref(false);
 // The Finder is never quit from here: nothing on this page starts it again.
 const mayQuit = (w) => macWindows.value && !!w?.bundle && w.bundle.toLowerCase() !== 'com.apple.finder';
 // The windows' sheet, the Dock and a card's menu belong to one Mac and one moment.
@@ -1520,6 +1523,13 @@ function leaveIfShown(w) {
   // On CastpaneOS's desk only that window's picture stops: the desk stays.
   if (appMode.value === 'os') { link?.send({ t: 'stop' });current.value = null;hasPicture.value = false;osLive.value = null;return; }
   goBack();
+}
+// A window in the Dock, tapped on the whole screen: it comes out there, as from the Mac's own
+// Dock, and the picture stays the whole screen. Elsewhere (or a Mac from before) it is shown.
+function openDockWindow(w) {
+  if (appMode.value !== 'desktop' || !macRaise.value) { openWindow(w);return; }
+  link?.send({ t: 'raise', id: w.id });
+  w.minimized = false;
 }
 function minimizeWindow(w) {
   link?.send({ t: 'minimize', id: w.id });

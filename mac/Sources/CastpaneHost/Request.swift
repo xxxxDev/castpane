@@ -53,6 +53,9 @@ enum Request: Equatable, Sendable {
     case close(id: Int)
     /// A window put in the Dock, as its yellow button would.
     case minimize(id: Int)
+    /// A window brought forward on the Mac as a click on it in the Dock would (out of the Dock,
+    /// its desktop shown), with no picture of it started: the whole screen's Dock.
+    case raise(id: Int)
     /// An app quit as ⌘Q would: it may ask about unsaved documents on the Mac first. With
     /// `force`, as Force Quit does: no question, nothing saved.
     case quit(String, force: Bool = false)
@@ -124,6 +127,9 @@ enum Request: Equatable, Sendable {
         case "minimize":
             guard let id = Field.exactInt(msg["id"], in: ids) else { return .invalid(t) }
             return .minimize(id: id)
+        case "raise":
+            guard let id = Field.exactInt(msg["id"], in: ids) else { return .invalid(t) }
+            return .raise(id: id)
         case "icons":
             guard let list = msg["bundles"] as? [Any], list.count <= 40 else { return .invalid(t) }
             let bundles = list.compactMap { $0 as? String }.filter { $0.utf8.count <= 200 }

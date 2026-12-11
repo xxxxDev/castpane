@@ -401,7 +401,9 @@ actor Session {
          "host": Host.current().localizedName ?? "Mac",
          // minimize, quit and dock are known here: a page asks for them only then (a Mac from
          // before ends the session on a request it does not know).
-         "windows": true]
+         "windows": true,
+         // raise is known here too (a page with a Mac from before opens the window instead).
+         "raise": true]
     }
 
     private func route(_ request: Request) {
@@ -443,6 +445,7 @@ actor Session {
         case .unfit: queued { await self.unfit() }
         case let .close(id): queued { await self.close(CGWindowID(id)) }
         case let .minimize(id): queued { await self.minimize(CGWindowID(id)) }
+        case let .raise(id): queued { await self.raise(CGWindowID(id)) }
         case .dock:
             // The folders and files at the Dock's right by name and kind only (no path), then
             // the Trash; opened by their place with dock-open.
@@ -754,6 +757,18 @@ actor Session {
         await MainActor.run { if let w = Fit.axWindow(id, pid: pid), !Fit.isFullScreen(w) { Fit.minimize(w) } }
         // The window is out of the list until its slide into the Dock ends (measured: gone
         // at half a second, there and marked at one).
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        route(.list)
+    }
+
+    /// Brings a window forward as a click on it in the Mac's Dock does (out of the Dock, its
+    /// desktop shown), without a picture of it; the list follows. It is the Mac's own state
+    /// from then on: nothing puts it back.
+    private func raise(_ id: CGWindowID) async {
+        guard let pid = (try? await Catalog.content())?.windows.first(where: { $0.windowID == id })?.owningApplication?.processID,
+              pid != ProcessInfo.processInfo.processIdentifier else { return }
+        Catalog.bringForward(id, pid: pid)
+        // Out of the Dock once its slide back ends (as long as the slide in).
         try? await Task.sleep(nanoseconds: 1_200_000_000)
         route(.list)
     }
