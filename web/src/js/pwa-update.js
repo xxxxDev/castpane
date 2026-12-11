@@ -37,10 +37,16 @@ export async function forceAppUpdate({ onPhase = () => {} } = {}) {
         const swapped = new Promise((resolve) => {
           navigator.serviceWorker.addEventListener('controllerchange', () => { swappedNow = true; resolve(); }, { once: true });
         });
-        await Promise.race([registration.update().catch(() => {}), sleep(UPDATE_TIMEOUT_MS)]);
-        if (registration.installing || registration.waiting) {
+        // Asking the server for sw.js can itself pass 4 s on mobile data; reloading then, with
+        // no new worker seen yet, opened the old version again. A late answer is still waited
+        // for, inside the same 30 s the install gets, and only a new worker found after it counts.
+        const deadline = Date.now() + INSTALL_TIMEOUT_MS;
+        const asked = registration.update().then(() => true, () => true);
+        const answered = await Promise.race([asked, sleep(UPDATE_TIMEOUT_MS).then(() => false)]);
+        if (!answered) await Promise.race([asked, swapped, sleep(Math.max(0, deadline - Date.now()))]);
+        if (!swappedNow && (registration.installing || registration.waiting)) {
           onPhase('applying');
-          await Promise.race([swapped, sleep(INSTALL_TIMEOUT_MS)]);
+          await Promise.race([swapped, sleep(Math.max(0, deadline - Date.now()))]);
           stillOld = !swappedNow && !!(registration.installing || registration.waiting);
         }
       }
