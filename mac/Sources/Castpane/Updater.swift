@@ -168,7 +168,7 @@ final class Updater: ObservableObject {
             state = .working("Opening the disk image…")
             let mount = dir.appendingPathComponent("mount", isDirectory: true)
             try fm.createDirectory(at: mount, withIntermediateDirectories: true)
-            try await Self.run("/usr/bin/hdiutil", ["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mount.path, image.path])
+            try await Self.attach(image, at: mount)
             let source = mount.appendingPathComponent("Castpane.app", isDirectory: true)
             let values = try? source.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
             let copied: Result<Void, Error>
@@ -179,7 +179,7 @@ final class Updater: ObservableObject {
                 copied = .failure(Failure("the disk image holds no Castpane.app"))
             }
             // The image is no longer needed, whatever happened.
-            try? await Self.run("/usr/bin/hdiutil", ["detach", "-force", mount.path])
+            try? await Self.detach(mount)
             try copied.get()
             // The signature covers the contents, not who may write them: the copy is made
             // this user's alone before it is checked.
@@ -248,7 +248,7 @@ final class Updater: ObservableObject {
             for mount in [item.appendingPathComponent("mount", isDirectory: true), item] {
                 var here = stat(), above = stat()
                 if lstat(mount.path, &here) == 0, lstat(mount.deletingLastPathComponent().path, &above) == 0, here.st_dev != above.st_dev {
-                    try? await run("/usr/bin/hdiutil", ["detach", "-force", mount.path])
+                    try? await detach(mount)
                 }
             }
             try? fm.removeItem(at: item)
@@ -284,6 +284,24 @@ final class Updater: ObservableObject {
         var hasher = SHA256()
         while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty { hasher.update(data: chunk) }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Opens a disk image read-only at `mount`, out of the Finder's sight, and closes it again
+    /// even if something still reads it. macOS 27 deprecates hdiutil for diskutil's commands;
+    /// older systems keep hdiutil.
+    nonisolated static func attach(_ image: URL, at mount: URL) async throws {
+        if #available(macOS 27, *) {
+            try await run("/usr/sbin/diskutil", ["image", "attach", "--readOnly", "--nobrowse", "--mountPoint", mount.path, image.path])
+        } else {
+            try await run("/usr/bin/hdiutil", ["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mount.path, image.path])
+        }
+    }
+    nonisolated static func detach(_ mount: URL) async throws {
+        if #available(macOS 27, *) {
+            try await run("/usr/sbin/diskutil", ["eject", "force", mount.path])
+        } else {
+            try await run("/usr/bin/hdiutil", ["detach", "-force", mount.path])
+        }
     }
 
     nonisolated static func run(_ tool: String, _ args: [String]) async throws {
