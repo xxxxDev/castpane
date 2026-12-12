@@ -151,7 +151,7 @@ enum Apps {
             // A package (an app, a bundle) is opened as a file, not shown as a folder.
             let folder = isDir.boolValue && !NSWorkspace.shared.isFilePackage(atPath: url.path)
             let label = (data["file-label"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? FileManager.default.displayName(atPath: url.path)
-            out.append((String(label.prefix(200)), folder, url))
+            out.append((cut(label, 200), folder, url))
             if out.count == 64 { break }
         }
         return out
@@ -165,6 +165,26 @@ enum Apps {
         let others = dockOthers()
         guard others.indices.contains(index), others[index].name == name else { return false }
         return NSWorkspace.shared.open(others[index].url)
+    }
+
+    /// A name no longer than `max` UTF-16 units, which is how the page and the server count it,
+    /// whole characters kept.
+    nonisolated static func cut(_ name: String, _ max: Int) -> String {
+        var out = name
+        while out.utf16.count > max { out.removeLast() }
+        return out
+    }
+
+    /// The Trash's window title in the Finder, in the Finder's own words for this user's
+    /// language (its folder's name is always "Trash"); nil when the Finder does not say.
+    nonisolated static let trashTitle: String? = trashTitle(languages: Locale.preferredLanguages)
+    nonisolated static func trashTitle(languages: [String]) -> String? {
+        guard let finder = Bundle(path: "/System/Library/CoreServices/Finder.app"),
+              let language = Bundle.preferredLocalizations(from: finder.localizations, forPreferences: languages).first,
+              let file = finder.url(forResource: "Localizable", withExtension: "strings", subdirectory: nil, localization: language),
+              let words = NSDictionary(contentsOf: file), let title = words["Trash"] as? String,
+              !title.isEmpty, title.utf16.count <= 100 else { return nil }
+        return title
     }
 
     /// Opens the Trash in the Finder.

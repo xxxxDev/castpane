@@ -101,19 +101,26 @@ actor Session {
     /// seconds: said, `asking`, and the outcome said again when it comes (`late`).
     private static let dockOpenQueue = DispatchQueue(label: "castpane.dock-open")
     private static let dockOpening = OSAllocatedUnfairLock(initialState: false)
-    nonisolated static func openOffMain(_ link: Link, _ open: @escaping @Sendable () -> Bool) {
+    nonisolated static func openOffMain(_ link: Link, name: String?, _ open: @escaping @Sendable () -> Bool) {
+        // Which one the answer is about: a late one can come after another was asked for.
+        let answer: @Sendable (Bool, String?) -> Void = { ok, how in
+            var json: [String: Any] = ["t": "dock-opened", "ok": ok]
+            if let name { json["name"] = name } else { json["trash"] = true }
+            if let how { json[how] = true }
+            link.send(json: json)
+        }
         guard dockOpening.withLock({ busy in if busy { return false }; busy = true; return true }) else {
-            link.send(json: ["t": "dock-opened", "ok": false, "asking": true]); return
+            answer(false, "asking"); return
         }
         let first = OSAllocatedUnfairLock(initialState: true)
         let claim: @Sendable () -> Bool = { first.withLock { was in defer { was = false }; return was } }
         dockOpenQueue.async {
             let ok = open()
             dockOpening.withLock { $0 = false }
-            if claim() { link.send(json: ["t": "dock-opened", "ok": ok]) } else { link.send(json: ["t": "dock-opened", "ok": ok, "late": true]) }
+            answer(ok, claim() ? nil : "late")
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
-            if claim() { link.send(json: ["t": "dock-opened", "ok": false, "asking": true]) }
+            if claim() { answer(false, "asking") }
         }
     }
 
@@ -143,7 +150,12 @@ actor Session {
     nonisolated static func sendDock(_ link: Link) {
         let start = dockRead.withLock { state -> [[String: String]]? in if state.busy { return state.last }; state.busy = true; return nil }
         let send: @Sendable ([[String: String]]) -> Void = { others in
-            DispatchQueue.main.async { MainActor.assumeIsolated { link.send(json: ["t": "dock", "apps": Apps.dock(), "others": others, "trash": true]) } }
+            let title = Apps.trashTitle
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                var json: [String: Any] = ["t": "dock", "apps": Apps.dock(), "others": others, "trash": true]
+                if let title { json["trashTitle"] = title }
+                link.send(json: json)
+            } }
         }
         if let cached = start { send(cached); return }
         dockReadQueue.async {
@@ -451,9 +463,9 @@ actor Session {
             // the Trash; opened by their place with dock-open.
             Self.sendDock(link)
         case let .dockOpen(index, name):
-            Self.openOffMain(link) { Apps.openDockOther(index, name: name) }
+            Self.openOffMain(link, name: name) { Apps.openDockOther(index, name: name) }
         case .dockOpenTrash:
-            Self.openOffMain(link) { Apps.openTrash() }
+            Self.openOffMain(link, name: nil) { Apps.openTrash() }
         case let .quit(bundle, force):
             let link = self.link
             Task { @MainActor in

@@ -1417,17 +1417,26 @@ function appsMessage(msg) {
     if (!msg.ok && (here || launching.value === msg.bundle)) { if (launching.value === msg.bundle) stopLaunch();toast(msg.newWindow ? ct('這個 App 沒有「新增視窗」') : ct('這個 App 打不開')); }
   } else if (msg.t === 'fitted') { fitWait?.(msg); }
   else if (msg.t === 'dock') {
-    dockApps.value = msg.apps || [];for (const d of dockApps.value) if (d.running) dockAskedFor.delete(d.bundle);dockOthers.value = Array.isArray(msg.others) ? msg.others : [];dockTrash.value = msg.trash === true;
+    dockApps.value = msg.apps || [];for (const d of dockApps.value) if (d.running) dockAskedFor.delete(d.bundle);dockOthers.value = Array.isArray(msg.others) ? msg.others : [];dockTrash.value = msg.trash === true;dockTrashTitle.value = msg.trashTitle || '';
     askIconsFor(dockApps.value.map((a) => a.bundle));
   } else if (msg.t === 'dock-opened') {
     // The Mac asking first whether Castpane may reach that folder (Downloads, Documents…):
     // answered on the Mac, from the whole screen here or at it; opened then (late).
+    // Named by the answer: another item may have been asked for since. A Mac from before
+    // does not say which: the last one asked for.
+    const asked = msg.trash ? ct('垃圾桶') : msg.name || dockAsked || fileOpening;
     if (msg.asking) {
-      const name = dockAsked || fileOpening;stopLaunch();fileOpening = '';dockInPlace = false;
-      f7.dialog.create({ title: ct('Mac 上可能正在詢問權限'), text: ct('「{name}」還沒打開：macOS 可能正在問 Castpane 能不能打開它。到整個螢幕或在 Mac 上看看，按「允許」後就會打開。').replace('{name}', () => name), buttons: [{ text: ct('好') }, { text: ct('整個螢幕'), bold: true, onClick: goDesktop }] }).open();
+      stopLaunch();fileOpening = '';dockInPlace = false;
+      // Already on the whole screen, the question is in the picture: nowhere else to send them.
+      const there = appMode.value === 'desktop';
+      f7.dialog.create({
+        title: ct('Mac 上可能正在詢問權限'),
+        text: (there ? ct('「{name}」還沒打開：macOS 可能正在問 Castpane 能不能打開它。看看畫面上或 Mac 上的詢問，按「允許」後就會打開。') : ct('「{name}」還沒打開：macOS 可能正在問 Castpane 能不能打開它。到整個螢幕或在 Mac 上看看，按「允許」後就會打開。')).replace('{name}', () => asked),
+        buttons: there ? [{ text: ct('好'), bold: true }] : [{ text: ct('好') }, { text: ct('整個螢幕'), bold: true, onClick: goDesktop }],
+      }).open();
       return;
     }
-    if (msg.late) { if (msg.ok) toast(ct('已在 Mac 上打開「{name}」').replace('{name}', () => dockAsked));return; }
+    if (msg.late) { if (msg.ok) toast(ct('已在 Mac 上打開「{name}」').replace('{name}', () => asked));return; }
     const file = fileOpening, here = dockInPlace;fileOpening = '';dockInPlace = false;
     if (!msg.ok && (launching.value === FINDER || file || here)) { stopLaunch();toast(ct('這個項目打不開，Dock 可能已經變了')); }
     else if (msg.ok && file) toast(ct('已在 Mac 上打開「{name}」').replace('{name}', () => file));
@@ -1476,7 +1485,8 @@ const dockShown = computed(() => {
 let dockAskedAt = 0, dockAskedFor = new Set();
 // The folders and files kept at the Dock's right ({name, kind}, no path) and whether the Mac
 // offers its Trash: a Mac from before sends neither, and is never asked to open them.
-const dockOthers = ref([]), dockTrash = ref(false);
+// trashTitle: its window's title there, in the Mac's language, which may not be the page's.
+const dockOthers = ref([]), dockTrash = ref(false), dockTrashTitle = ref('');
 // Whether the Mac knows minimize, quit and dock (its status says so): a Mac from before ends
 // the session on a request it does not know, so they are not offered there.
 const macWindows = ref(false);
@@ -1485,7 +1495,7 @@ const macRaise = ref(false);
 // The Finder is never quit from here: nothing on this page starts it again.
 const mayQuit = (w) => macWindows.value && !!w?.bundle && w.bundle.toLowerCase() !== 'com.apple.finder';
 // The windows' sheet, the Dock and a card's menu belong to one Mac and one moment.
-function closeWindowViews() { windowsOf.value = '';dockOpen.value = false;dockApps.value = [];dockOthers.value = [];dockTrash.value = false;cardMenu.value = null; }
+function closeWindowViews() { windowsOf.value = '';dockOpen.value = false;dockApps.value = [];dockOthers.value = [];dockTrash.value = false;dockTrashTitle.value = '';cardMenu.value = null; }
 const dockWindows = computed(() => orderedWindows.value.filter((w) => w.minimized));
 // From the key row's top to the stage's foot (its safe area too), kept clear under the Dock.
 const dockFoot = ref(0);
@@ -1505,22 +1515,22 @@ let dockAsked = '';
 // picture stays the whole screen, and only a failure is said (the apps asked for, or true for a
 // Dock item).
 let inPlace = new Set(), dockInPlace = false;
-function openFromDock(request, name, kind = 'folder') {
+function openFromDock(request, name, kind = 'folder', title = name) {
   dockAsked = name;
   const finder = items.value.filter((x) => x.kind === 'window' && x.bundle === FINDER);
   link?.send({ t: 'dock-open', ...request });
   if (appMode.value === 'desktop') { dockInPlace = true;return; }
-  const open = kind === 'folder' && finder.find((x) => x.title === name);
+  const open = kind === 'folder' && finder.find((x) => x.title === title);
   if (open) { if (appMode.value === 'os') deskRef.value?.place(open);else openWindow(open);return; }
   // A file: said once the Mac says it opened (dock-opened below).
   if (kind === 'file') { fileOpening = name;return; }
   waitForWindow(FINDER, new Set(finder.map((x) => x.id)), () => {
-    const now = items.value.find((x) => x.kind === 'window' && x.bundle === FINDER && x.title === name);
+    const now = items.value.find((x) => x.kind === 'window' && x.bundle === FINDER && x.title === title);
     if (now) { if (appMode.value === 'os') deskRef.value?.place(now);else openWindow(now); } else noWindow();
   }, name);
 }
 function openDockOther(index, o) { const item = o || dockOthers.value[index];if (item?.name) openFromDock({ index, name: item.name }, item.name, item.kind === 'file' ? 'file' : 'folder'); }
-function openDockTrash() { openFromDock({ trash: true }, ct('垃圾桶')); }
+function openDockTrash() { openFromDock({ trash: true }, ct('垃圾桶'), 'folder', dockTrashTitle.value || ct('垃圾桶')); }
 // A window gone from here (closed, or put in the Dock): the one shown now goes back home.
 function leaveIfShown(w) {
   if (current.value?.kind !== 'window' || current.value.id !== w.id) return;
@@ -1569,8 +1579,9 @@ function quitStillOpen() {
   if (!quitWatch || Date.now() - quitWatch.at < 2500) return;
   const w = quitWatch;quitWatch = null;
   if (Date.now() - w.at > 15000 || !items.value.some((x) => x.kind === 'window' && x.bundle === w.bundle)) return;
-  f7.dialog.create({ title: ct('「{name}」還沒結束').replace('{name}', () => w.name), text: ct('它可能正在 Mac 上詢問（例如要不要存檔），可以到整個螢幕回答。'),
-    buttons: [{ text: ct('好') }, { text: ct('整個螢幕'), bold: true, onClick: () => goDesktop() }] }).open();
+  const there = appMode.value === 'desktop';
+  f7.dialog.create({ title: ct('「{name}」還沒結束').replace('{name}', () => w.name), text: there ? ct('它可能正在 Mac 上詢問（例如要不要存檔），可以在畫面上回答。') : ct('它可能正在 Mac 上詢問（例如要不要存檔），可以到整個螢幕回答。'),
+    buttons: there ? [{ text: ct('好'), bold: true }] : [{ text: ct('好') }, { text: ct('整個螢幕'), bold: true, onClick: () => goDesktop() }] }).open();
 }
 // As the Mac's Force Quit: no question asked, nothing saved. Asked once more here.
 function forceQuit(w) {

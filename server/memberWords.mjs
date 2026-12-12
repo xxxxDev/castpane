@@ -6,6 +6,8 @@
 // dropped. Never throws.
 const THUMB = /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]*$/;
 const str = (v, max) => (typeof v === 'string' && v.length <= max ? v : undefined);
+// A name or title only shown: one too long is cut, not left out (an item without a name).
+const cut = (v, max) => (typeof v === 'string' ? (v.length <= max ? v : v.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')) : undefined);
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 const int = (v) => (Number.isInteger(v) && Math.abs(v) <= 0xffffffff ? v : undefined);
 const bool = (v) => (typeof v === 'boolean' ? v : undefined);
@@ -15,7 +17,7 @@ function item(x) {
   if (!x || typeof x !== 'object' || Array.isArray(x) || (x.kind !== 'display' && x.kind !== 'window') || int(x.id) === undefined) return null;
   const d = x.desk && typeof x.desk === 'object' && !Array.isArray(x.desk) ? x.desk : {};
   return pick({
-    kind: x.kind, id: x.id, title: str(x.title, 300) ?? '', app: str(x.app, 200) ?? '', bundle: str(x.bundle, 200),
+    kind: x.kind, id: x.id, title: cut(x.title, 300) ?? '', app: cut(x.app, 200) ?? '', bundle: str(x.bundle, 200),
     width: int(x.width) ?? 0, height: int(x.height) ?? 0, here: bool(x.here), all: bool(x.all), dock: bool(x.dock), minimized: bool(x.minimized),
     thumb: typeof x.thumb === 'string' && x.thumb.length <= 512 * 1024 && THUMB.test(x.thumb) ? x.thumb : '',
     desk: pick({ id: int(d.id), number: int(d.number), display: int(d.display), fullscreen: bool(d.fullscreen), current: bool(d.current) }),
@@ -24,11 +26,11 @@ function item(x) {
 const ICON = /^data:image\/png;base64,[A-Za-z0-9+/=]*$/;
 function app(x) {
   if (!x || typeof x !== 'object' || Array.isArray(x) || !str(x.bundle, 200)) return null;
-  return pick({ bundle: x.bundle, name: str(x.name, 200) ?? '', running: bool(x.running) ?? false, kept: bool(x.kept) });
+  return pick({ bundle: x.bundle, name: cut(x.name, 200) ?? '', running: bool(x.running) ?? false, kept: bool(x.kept) });
 }
 // A folder or file at the Dock's right: its name and kind only (the page opens it by its
 // place in the list, so each one stays, however malformed, to keep the places).
-const other = (x) => ({ name: str(x?.name, 200) ?? '', kind: x?.kind === 'folder' ? 'folder' : 'file' });
+const other = (x) => ({ name: cut(x?.name, 200) ?? '', kind: x?.kind === 'folder' ? 'folder' : 'file' });
 const SHAPES = {
   // The direct link to a page (server/directLink.js), set up through the hub.
   'rtc-answer': (m) => (str(m.sdp, 16384) !== undefined && m.type === 'answer' ? { sdp: m.sdp, type: 'answer' } : null),
@@ -55,8 +57,8 @@ const SHAPES = {
     ? { icons: Object.fromEntries(Object.entries(m.icons).slice(0, 40).filter(([b, v]) => str(b, 200) && typeof v === 'string' && v.length <= 64 * 1024 && ICON.test(v))) } : null),
   launched: (m) => (str(m.bundle, 200) ? { bundle: m.bundle, ok: bool(m.ok) ?? false, ...(m.newWindow === true ? { newWindow: true } : {}) } : null),
   quit: (m) => (str(m.bundle, 200) ? { bundle: m.bundle, ok: bool(m.ok) ?? false } : null),
-  dock: (m) => (Array.isArray(m.apps) ? pick({ apps: m.apps.slice(0, 300).map(app).filter(Boolean), others: Array.isArray(m.others) ? m.others.slice(0, 64).map(other) : undefined, trash: bool(m.trash) }) : null),
-  'dock-opened': (m) => ({ ok: bool(m.ok) ?? false, ...(m.asking === true ? { asking: true } : {}), ...(m.late === true ? { late: true } : {}) }),
+  dock: (m) => (Array.isArray(m.apps) ? pick({ apps: m.apps.slice(0, 300).map(app).filter(Boolean), others: Array.isArray(m.others) ? m.others.slice(0, 64).map(other) : undefined, trash: bool(m.trash), trashTitle: str(m.trashTitle, 100) }) : null),
+  'dock-opened': (m) => ({ ok: bool(m.ok) ?? false, ...(m.trash === true ? { trash: true } : str(m.name, 200) ? { name: m.name } : {}), ...(m.asking === true ? { asking: true } : {}), ...(m.late === true ? { late: true } : {}) }),
   fitted: (m) => (int(m.id) !== undefined ? pick({ id: m.id, ok: bool(m.ok) ?? false, width: int(m.width), height: int(m.height) }) : null),
   'clipboard-busy': () => ({}),
 };
