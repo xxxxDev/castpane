@@ -1,6 +1,6 @@
 {
   "name": "castpane-server",
-  "version": "2026.12.9",
+  "version": "2026.12.13",
   "description": "Castpane's web service: accounts, sign-in, notifications and the remote relay",
   "license": "MIT",
   "private": true,
