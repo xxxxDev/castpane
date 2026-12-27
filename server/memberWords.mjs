@@ -13,6 +13,8 @@ const int = (v) => (Number.isInteger(v) && Math.abs(v) <= 0xffffffff ? v : undef
 const bool = (v) => (typeof v === 'boolean' ? v : undefined);
 // A request's number given back in its answer (1…2³¹−1).
 const reqNo = (v) => (Number.isInteger(v) && v >= 1 && v <= 2 ** 31 - 1 ? v : undefined);
+// A start (or its error) the Mac says is of its own making: a JSON true only.
+const own = (v) => (v === true ? true : undefined);
 const rect = (v) => (Array.isArray(v) && v.length === 4 && v.every((x) => num(x) !== undefined) ? v : undefined);
 const pick = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 function item(x) {
@@ -41,16 +43,16 @@ const SHAPES = {
   echo: (m) => (Number.isSafeInteger(m.n) ? { n: m.n } : null),
   locked: (m) => ({ locked: bool(m.locked) ?? false }),
   unlocked: (m) => pick({ ok: bool(m.ok) ?? false, busy: bool(m.busy) }),
-  status: (m) => pick({ screen: bool(m.screen) ?? false, accessibility: bool(m.accessibility) ?? false, version: str(m.version, 64), host: str(m.host, 64), windows: bool(m.windows), raise: bool(m.raise), numbered: bool(m.numbered), wideShots: bool(m.wideShots) }),
+  status: (m) => pick({ screen: bool(m.screen) ?? false, accessibility: bool(m.accessibility) ?? false, version: str(m.version, 64), host: str(m.host, 64), windows: bool(m.windows), raise: bool(m.raise), numbered: bool(m.numbered), wideShots: bool(m.wideShots), startNumbered: bool(m.startNumbered) }),
   list: (m) => (Array.isArray(m.items) ? { items: m.items.slice(0, 500).map(item).filter(Boolean) } : null),
   shots: (m) => (Array.isArray(m.items) ? { items: m.items.slice(0, 4).filter((x) => int(x?.id) !== undefined && typeof x.thumb === 'string' && x.thumb.length <= 512 * 1024 && THUMB.test(x.thumb)).map((x) => ({ id: x.id, thumb: x.thumb })) } : null),
-  started: (m) => (m.kind === 'display' || m.kind === 'window') && int(m.id) !== undefined ? pick({ kind: m.kind, id: m.id, width: int(m.width) ?? 0, height: int(m.height) ?? 0, fps: int(m.fps) }) : null,
+  started: (m) => (m.kind === 'display' || m.kind === 'window') && int(m.id) !== undefined ? pick({ kind: m.kind, id: m.id, width: int(m.width) ?? 0, height: int(m.height) ?? 0, fps: int(m.fps), sn: reqNo(m.sn), own: own(m.own) }) : null,
   config: (m) => (str(m.codec, 64) ? pick({ codec: m.codec, width: int(m.width) ?? 0, height: int(m.height) ?? 0 }) : null),
   stopped: (m) => pick({ reason: str(m.reason, 100) ?? '', closed: bool(m.closed) }),
   focus: (m) => pick({ editable: bool(m.editable) ?? false, caret: rect(m.caret), initial: bool(m.initial) }),
   caret: (m) => (rect(m.caret) ? { caret: m.caret } : null),
   probe: (m) => pick({ editable: bool(m.editable) ?? false, n: int(m.n) ?? 0 }),
-  error: (m) => pick({ where: str(m.where, 32) ?? '', message: str(m.message, 200) ?? '', code: str(m.code, 32) }),
+  error: (m) => pick({ where: str(m.where, 32) ?? '', message: str(m.message, 200) ?? '', code: str(m.code, 32), sn: reqNo(m.sn), own: own(m.own) }),
   clipboard: (m) => pick({ s: str(m.s, 100000), truncated: bool(m.truncated), empty: bool(m.empty), concealed: bool(m.concealed), notAllowed: bool(m.notAllowed), denied: bool(m.denied), error: bool(m.error), n: reqNo(m.n) }),
   'clipboard-set': (m) => pick({ n: reqNo(m.n) }),
   'clipboard-changed': () => ({}),

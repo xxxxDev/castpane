@@ -74,7 +74,8 @@ const MESSAGES = {
       if (typeof m.cursor !== 'boolean') return null;
       out.cursor = m.cursor;
     }
-    return out;
+    // sn: the page's number for this start, given back in its answer (docs/protocol.md).
+    return m.sn !== undefined && int(m.sn, 1, 2 ** 31 - 1) ? { ...out, sn: m.sn } : out;
   },
   move: (m) => at(m),
   button(m) { const p = at(m); return p && int(m.b, 0, 2) && bool(m.down) ? { b: m.b, down: m.down, ...p } : null; },
