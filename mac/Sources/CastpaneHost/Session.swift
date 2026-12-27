@@ -203,6 +203,11 @@ actor Session {
     private var wokenAt = Date.distantPast
     /// The window made the device's shape, and its frame before, to put back.
     private var fitted: (id: CGWindowID, pid: pid_t, was: CGRect, fullScreen: Bool)?
+    /// CastpaneOS's windows made their shape before and left so while another is in front, by
+    /// id, with their frames before: put back with `fitted` when the page leaves the desk or
+    /// the connection ends. A window moved between sizes at each switch was drawn at one size
+    /// in its box, then another.
+    private var kept: [CGWindowID: (pid: pid_t, was: CGRect, fullScreen: Bool)] = [:]
     /// The app that was in front before a window was brought forward for the viewer: put
     /// back in front (and its desktop with it) when the viewer leaves the windows.
     private var inFront: pid_t?
@@ -476,6 +481,7 @@ actor Session {
         case let .start(kind, id, maxWidth, fps, bitrate, hevc, cursor):
             queued { await self.start(kind: kind, id: id, maxWidth: maxWidth, fps: fps, bitrate: bitrate, hevc: hevc, cursor: cursor) }
         case .stop: queued { await self.unfit(); await self.stop(); await self.restore() }
+        case .stopKeeping: queued { await self.keepFitted(); await self.stop(); await self.restore() }
         case .apps:
             let link = self.link
             Task { @MainActor in link.send(json: ["t": "apps", "apps": Apps.list()]) }
@@ -486,7 +492,7 @@ actor Session {
             let link = self.link
             if newWindow { Self.newWindow(link, bundle);break }
             Task { @MainActor in link.send(json: ["t": "launched", "bundle": bundle, "ok": Apps.launch(bundle)]) }
-        case let .fit(id, width, height, n): queued { await self.fit(CGWindowID(id), CGSize(width: width, height: height), n: n) }
+        case let .fit(id, width, height, n, keep): queued { await self.fit(CGWindowID(id), CGSize(width: width, height: height), n: n, keep: keep) }
         case .unfit: queued { await self.unfit() }
         case let .close(id): queued { await self.close(CGWindowID(id)) }
         case let .minimize(id): queued { await self.minimize(CGWindowID(id)) }
@@ -648,7 +654,9 @@ actor Session {
         // Another window or a display shown: the one made the device's shape goes back.
         var steps = Steps("start")
         defer { steps.done() }
-        if let f = fitted, kind != "window" || Int(f.id) != id { await unfit() }
+        // A display shown: every window made a size goes back, kept ones too (with none in front
+        // fitted is empty, and they were left at their boxes' shapes on the whole screen).
+        if kind != "window" { await unfit() } else if let f = fitted, Int(f.id) != id { await unfit() }
         steps.mark("unfit")
         await stop()
         steps.mark("stop")
@@ -713,12 +721,14 @@ actor Session {
 
     /// Makes a window the device's shape, putting back one made so before. The page starts
     /// the window's picture again at its new size.
-    private func fit(_ id: CGWindowID, _ size: CGSize, n: Int = 0) async {
+    private func fit(_ id: CGWindowID, _ size: CGSize, n: Int = 0, keep: Bool = false) async {
         // The answer with the page's number for this ask, when it gave one.
         let answer = { (fields: [String: Any]) -> [String: Any] in n > 0 ? fields.merging(["n": n]) { a, _ in a } : fields }
         var steps = Steps("fit")
         defer { steps.done() }
-        if let f = fitted, f.id != id { await unfit() }
+        if keep { if let f = fitted, f.id != id { keepFitted() } } else { await unfit(except: id) }
+        // Made so before and left so: its frame before is still the one to put back.
+        if fitted == nil, let k = kept.removeValue(forKey: id) { fitted = (id, k.pid, k.was, k.fullScreen) }
         steps.mark("unfit")
         let link = self.link
         let content = try? await Catalog.content()
@@ -788,6 +798,7 @@ actor Session {
     /// Closes a window on the Mac (the switcher's swipe up); the list follows.
     private func close(_ id: CGWindowID) async {
         if fitted?.id == id { fitted = nil }
+        kept[id] = nil
         guard let pid = (try? await Catalog.content())?.windows.first(where: { $0.windowID == id })?.owningApplication?.processID,
               pid != ProcessInfo.processInfo.processIdentifier else { return }
         await MainActor.run { if let w = Fit.axWindow(id, pid: pid) { Fit.close(w) } }
@@ -797,7 +808,8 @@ actor Session {
 
     /// Puts a window in the Dock (the yellow button); the list follows.
     private func minimize(_ id: CGWindowID) async {
-        if fitted?.id == id { await unfit() }
+        if let f = fitted, f.id == id { fitted = nil;await putBack(id, pid: f.pid, was: f.was, fullScreen: f.fullScreen) }
+        if let k = kept.removeValue(forKey: id) { await putBack(id, pid: k.pid, was: k.was, fullScreen: k.fullScreen) }
         guard let pid = (try? await Catalog.content())?.windows.first(where: { $0.windowID == id })?.owningApplication?.processID,
               pid != ProcessInfo.processInfo.processIdentifier else { return }
         // A window in full screen (one put back there by unfit) cannot go in the Dock: macOS
@@ -821,14 +833,29 @@ actor Session {
         route(.list)
     }
 
-    /// Puts the window made the device's shape back where and as large as it was.
-    private func unfit() async {
+    /// Puts the windows made the device's shape (the one in front and those kept so) back
+    /// where and as large as they were.
+    /// `except`: that window is left as it is (one about to be made a size again keeps its
+    /// frame before).
+    private func unfit(except keepID: CGWindowID? = nil) async {
+        var all = kept.filter { $0.key != keepID }.map { ($0.key, $0.value.pid, $0.value.was, $0.value.fullScreen) }
+        kept = kept.filter { $0.key == keepID }
+        if let f = fitted, f.id != keepID { all.insert((f.id, f.pid, f.was, f.fullScreen), at: 0); fitted = nil }
+        for (id, pid, was, full) in all { await putBack(id, pid: pid, was: was, fullScreen: full) }
+    }
+
+    /// The window in front made its shape is left so, to be put back with the rest.
+    private func keepFitted() {
         guard let f = fitted else { return }
         fitted = nil
+        kept[f.id] = (f.pid, f.was, f.fullScreen)
+    }
+
+    private func putBack(_ id: CGWindowID, pid: pid_t, was: CGRect, fullScreen: Bool) async {
         await MainActor.run {
-            guard let w = Fit.axWindow(f.id, pid: f.pid) else { return }
-            Fit.set(w, f.was)
-            if f.fullScreen { Fit.setFullScreen(w, true) }
+            guard let w = Fit.axWindow(id, pid: pid) else { return }
+            Fit.set(w, was)
+            if fullScreen { Fit.setFullScreen(w, true) }
         }
         windowFrame = nil; frameCheckedAt = 0
     }
@@ -912,6 +939,7 @@ actor Session {
     private func windowClosed(_ wid: CGWindowID) async {
         guard target?.windowID == wid else { return }
         if fitted?.id == wid { fitted = nil }
+        kept[wid] = nil
         await stop()
         link.send(json: ["t": "stopped", "reason": "the window was closed", "closed": true])
     }

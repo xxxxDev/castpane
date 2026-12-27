@@ -30,6 +30,9 @@ enum Field {
 
 enum Request: Equatable, Sendable {
     case status, permissions, list, stop, ack, keyFrame
+    /// The picture stopped with the window made the device's shape left so (CastpaneOS's desk,
+    /// another of its windows coming to the front): put back with the rest when the page leaves.
+    case stopKeeping
     /// The list with thumbnails this wide (the switcher's cards; 320 otherwise).
     case listSized(Int)
     /// Pictures of a few windows (CastpaneOS's desk, those not in front), this wide.
@@ -49,7 +52,9 @@ enum Request: Equatable, Sendable {
     case icons([String])
     case launch(String, newWindow: Bool = false)
     /// A window made `width` × `height` points (the device's shape); `unfit` puts it back.
-    case fit(id: Int, width: Int, height: Int, n: Int = 0)
+    /// `keep`: one made so before is left so rather than put back (CastpaneOS's desk, where
+    /// each window keeps the shape of its own box).
+    case fit(id: Int, width: Int, height: Int, n: Int = 0, keep: Bool = false)
     case unfit
     /// A window closed on the Mac, as its close button would (the switcher's swipe up).
     case close(id: Int)
@@ -78,6 +83,8 @@ enum Request: Equatable, Sendable {
     /// A request's number as the page gave it: a whole number 1…2³¹−1, or 0 when it is absent or
     /// anything else (the answer then carries none).
     static func number(_ v: Any?) -> Int { Field.exactInt(v, in: 1...Int(Int32.max)) ?? 0 }
+    /// A JSON true only: absent, false, a number or a string is false.
+    static func isTrue(_ v: Any?) -> Bool { (v as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } ?? false }
 
     /// A bundle id as the page may name one: letters, digits, dots, dashes, underscores.
     static func bundleID(_ v: Any?) -> String? {
@@ -106,7 +113,7 @@ enum Request: Equatable, Sendable {
             guard ids.count == raw.count, Set(ids).count == ids.count,
                   let w = msg["thumb"] == nil ? 1200 : Field.exactInt(msg["thumb"], in: 160...1200) else { return .invalid(t) }
             return .shots(ids: ids, width: w)
-        case "stop": return .stop
+        case "stop": return isTrue(msg["keep"]) ? .stopKeeping : .stop
         case "ack": return .ack
         case "key-frame": return .keyFrame
         case "clipboard-get": return .clipboardGet(n: number(msg["n"]))
@@ -155,7 +162,7 @@ enum Request: Equatable, Sendable {
         case "fit":
             guard let id = Field.exactInt(msg["id"], in: ids), let w = Field.clampedInt(msg["width"], 240...8000, default: 0),
                   let h = Field.clampedInt(msg["height"], 240...8000, default: 0), w > 0, h > 0 else { return .invalid(t) }
-            return .fit(id: id, width: w, height: h, n: number(msg["n"]))
+            return .fit(id: id, width: w, height: h, n: number(msg["n"]), keep: isTrue(msg["keep"]))
         case "start":
             guard let kind = msg["kind"] as? String, kind == "display" || kind == "window",
                   let id = Field.exactInt(msg["id"], in: ids),

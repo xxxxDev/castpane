@@ -1946,7 +1946,7 @@ function openDockTrash() { openFromDock({ trash: true }, ct('垃圾桶'), 'folde
 function leaveIfShown(w) {
   if (current.value?.kind !== 'window' || current.value.id !== w.id) return;
   // On CastpaneOS's desk only that window's picture stops: the desk stays.
-  if (appMode.value === 'os') { choose(null);link?.send({ t: 'stop' });current.value = null;hasPicture.value = false;osLive.value = null;return; }
+  if (appMode.value === 'os') { choose(null);link?.send({ t: 'stop', keep: true });current.value = null;hasPicture.value = false;osLive.value = null;return; }
   goBack();
 }
 // A window in the Dock, tapped on the whole screen: it comes out there, as from the Mac's own
@@ -2107,7 +2107,9 @@ function fitTo(w, p = { n: pick, link }) {
         entry.waiting = false;
         const unsure = !n && fitUnsure.has(w.id);
         if (!unsure) fitOut.push(entry);
-        p.link.send({ t: 'fit', id: w.id, ...want, ...(n ? { n } : {}) });
+        // On CastpaneOS's desk each window keeps the shape of its own box: the one before is
+        // left so (keep), not put back at each switch and made again when it comes back.
+        p.link.send({ t: 'fit', id: w.id, ...want, ...(n ? { n } : {}), ...(appMode.value === 'os' ? { keep: true } : {}) });
         if (unsure) entry.answer({ sent: true });
       };
       // Switching desktops and leaving full screen take the Mac a few seconds each (up to
@@ -2229,7 +2231,7 @@ const listed = ref(false);
 function osFocus(f) {
   if (appMode.value !== 'os') return;
   osDesk.value = f?.desk || null;
-  if (!f) { osPick = newPick(null);choose(null);if (osLive.value) { snapCurrent();link?.send({ t: 'stop' });current.value = null;hasPicture.value = false; } osLive.value = null;return; }
+  if (!f) { osPick = newPick(null);choose(null);if (osLive.value) { snapCurrent();link?.send({ t: 'stop', keep: true });current.value = null;hasPicture.value = false; } osLive.value = null;return; }
   const changed = osLive.value?.id !== f.win.id;
   if (deskBack.value) { deskBack.value = null;if (pickByHand) { pickByHand = false;notice.value = ''; } }
   osLive.value = { id: f.win.id, rect: f.rect };
@@ -2259,10 +2261,10 @@ function osFocus(f) {
     // all, started once, as it is.
     if (fit.how !== 'skip' || !(current.value?.kind === 'window' && current.value.id === f.win.id && hasPicture.value)) show(f.win);
   };
-  // The window that was live stops at once (its last picture kept): its frames, still coming
-  // while this one was made the right size, were drawn over this one.
+  // The window that was live stops at once (its last picture kept), left at its box's shape
+  // (keep): its frames, still coming while this one was made the right size, were drawn over this one.
   // Frames of the one before still being decoded are dropped before they are drawn (newPicture).
-  if (changed) { clearTimeout(osFitTimer);snapCurrent();link?.send({ t: 'stop' });choose(f.win);osWaitStart = f.win.id;resetView();hasPicture.value = false;osFitted = null;nextTick(refit);return; }
+  if (changed) { clearTimeout(osFitTimer);snapCurrent();link?.send({ t: 'stop', keep: true });choose(f.win);osWaitStart = f.win.id;resetView();hasPicture.value = false;osFitted = null;nextTick(refit);return; }
   if (osFitted && Math.abs(osFitted.width - f.rect.width) <= 2 && Math.abs(osFitted.height - f.rect.height) <= 2) { clearTimeout(osFitTimer);return; }
   clearTimeout(osFitTimer);
   osFitTimer = setTimeout(() => { if (osLive.value?.id === f.win.id) refit(); }, 600);

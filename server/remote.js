@@ -44,13 +44,15 @@ const CLIPBOARD_MAX = 100000;
 const at = (m) => (unit(m.x) && unit(m.y) ? { x: m.x, y: m.y } : null);
 const none = () => ({});
 const MESSAGES = {
-  status: none, permissions: none, stop: none,
+  status: none, permissions: none,
+  // keep: CastpaneOS's desk, the window made a size left so (a JSON true only).
+  stop: (m) => (m.keep === true ? { keep: true } : {}),
   // Optional: thumbnails this wide (the cards of the apps), 320 when not given.
   list: (m) => (m.thumb === undefined ? {} : int(m.thumb, 160, 800) ? { thumb: m.thumb } : null),
   // Pictures of up to four windows (CastpaneOS's desk), each id once; optionally this wide.
   shots(m) {
     if (!Array.isArray(m.ids) || m.ids.length < 1 || m.ids.length > 4 || !m.ids.every((x) => int(x, 0, 0xffffffff)) || new Set(m.ids).size !== m.ids.length) return null;
-    if (m.thumb !== undefined && !int(m.thumb, 160, 1200)) return null;
+    if (m.thumb !== undefined && !int(m.thumb, 160, 2400)) return null;
     return { ids: m.ids, ...(m.thumb !== undefined ? { thumb: m.thumb } : {}) };
   },
   ack: none, 'key-frame': none,
@@ -116,7 +118,7 @@ const MESSAGES = {
   // newWindow: a new window of the app (its ⌘N), a boolean only.
   launch: (m) => (typeof m.bundle === 'string' && /^[A-Za-z0-9._-]{1,200}$/.test(m.bundle) && (m.newWindow === undefined || typeof m.newWindow === 'boolean')
     ? { bundle: m.bundle, ...(m.newWindow === true ? { newWindow: true } : {}) } : null),
-  fit: (m) => (int(m.id, 0, 0xffffffff) && int(m.width, 240, 8000) && int(m.height, 240, 8000) ? numbered(m, { id: m.id, width: m.width, height: m.height }) : null),
+  fit: (m) => (int(m.id, 0, 0xffffffff) && int(m.width, 240, 8000) && int(m.height, 240, 8000) ? numbered(m, { id: m.id, width: m.width, height: m.height, ...(m.keep === true ? { keep: true } : {}) }) : null),
   // The Mac's password for its lock screen: passed on once, never logged or kept.
   unlock: (m) => (typeof m.s === 'string' && m.s.length >= 1 && m.s.length <= 256 && m.s.isWellFormed() ? { s: m.s } : null),
   'clipboard-set': (m) => (typeof m.s === 'string' && m.s.length >= 1 && m.s.length <= CLIPBOARD_MAX && m.s.isWellFormed() ? numbered(m, { s: m.s }) : null),
