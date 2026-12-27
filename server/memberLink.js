@@ -217,7 +217,7 @@ function createMemberLink({ home, file = path.join(home, 'data', 'member.json'),
     if (clean.t === 'quit' && clean.force) tell('force-quit');
     if (clean.t === 'quit' && clean.force) audit({ source: 'remote', action: 'force-quit', bundle: clean.bundle, username: s.by, via: config?.hub || '' });
     if (clean.t.startsWith('clipboard-')) {
-      if (Date.now() - s.lastClipboard < 1000) { busy(s); return true; }
+      if (Date.now() - s.lastClipboard < 1000) { busy(s, JSON.stringify(clean.n ? { t: 'clipboard-busy', n: clean.n } : { t: 'clipboard-busy' })); return true; }
       s.lastClipboard = Date.now();
       tell(clean.t === 'clipboard-get' ? 'clipboard-read' : 'clipboard-write');
       // Every one in the log (at most one a second already), not under the opens' cap.

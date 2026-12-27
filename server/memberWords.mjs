@@ -11,6 +11,8 @@ const cut = (v, max) => (typeof v === 'string' ? (v.length <= max ? v : v.slice(
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 const int = (v) => (Number.isInteger(v) && Math.abs(v) <= 0xffffffff ? v : undefined);
 const bool = (v) => (typeof v === 'boolean' ? v : undefined);
+// A request's number given back in its answer (1…2³¹−1).
+const reqNo = (v) => (Number.isInteger(v) && v >= 1 && v <= 2 ** 31 - 1 ? v : undefined);
 const rect = (v) => (Array.isArray(v) && v.length === 4 && v.every((x) => num(x) !== undefined) ? v : undefined);
 const pick = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 function item(x) {
@@ -39,7 +41,7 @@ const SHAPES = {
   echo: (m) => (Number.isSafeInteger(m.n) ? { n: m.n } : null),
   locked: (m) => ({ locked: bool(m.locked) ?? false }),
   unlocked: (m) => pick({ ok: bool(m.ok) ?? false, busy: bool(m.busy) }),
-  status: (m) => pick({ screen: bool(m.screen) ?? false, accessibility: bool(m.accessibility) ?? false, version: str(m.version, 64), host: str(m.host, 64), windows: bool(m.windows), raise: bool(m.raise) }),
+  status: (m) => pick({ screen: bool(m.screen) ?? false, accessibility: bool(m.accessibility) ?? false, version: str(m.version, 64), host: str(m.host, 64), windows: bool(m.windows), raise: bool(m.raise), numbered: bool(m.numbered) }),
   list: (m) => (Array.isArray(m.items) ? { items: m.items.slice(0, 500).map(item).filter(Boolean) } : null),
   shots: (m) => (Array.isArray(m.items) ? { items: m.items.slice(0, 4).filter((x) => int(x?.id) !== undefined && typeof x.thumb === 'string' && x.thumb.length <= 512 * 1024 && THUMB.test(x.thumb)).map((x) => ({ id: x.id, thumb: x.thumb })) } : null),
   started: (m) => (m.kind === 'display' || m.kind === 'window') && int(m.id) !== undefined ? pick({ kind: m.kind, id: m.id, width: int(m.width) ?? 0, height: int(m.height) ?? 0, fps: int(m.fps) }) : null,
@@ -49,8 +51,8 @@ const SHAPES = {
   caret: (m) => (rect(m.caret) ? { caret: m.caret } : null),
   probe: (m) => pick({ editable: bool(m.editable) ?? false, n: int(m.n) ?? 0 }),
   error: (m) => pick({ where: str(m.where, 32) ?? '', message: str(m.message, 200) ?? '', code: str(m.code, 32) }),
-  clipboard: (m) => pick({ s: str(m.s, 100000), truncated: bool(m.truncated), empty: bool(m.empty), concealed: bool(m.concealed), notAllowed: bool(m.notAllowed), denied: bool(m.denied), error: bool(m.error) }),
-  'clipboard-set': () => ({}),
+  clipboard: (m) => pick({ s: str(m.s, 100000), truncated: bool(m.truncated), empty: bool(m.empty), concealed: bool(m.concealed), notAllowed: bool(m.notAllowed), denied: bool(m.denied), error: bool(m.error), n: reqNo(m.n) }),
+  'clipboard-set': (m) => pick({ n: reqNo(m.n) }),
   'clipboard-changed': () => ({}),
   apps: (m) => (Array.isArray(m.apps) ? { apps: m.apps.slice(0, 300).map(app).filter(Boolean) } : null),
   icons: (m) => (m.icons && typeof m.icons === 'object' && !Array.isArray(m.icons)
@@ -59,8 +61,8 @@ const SHAPES = {
   quit: (m) => (str(m.bundle, 200) ? { bundle: m.bundle, ok: bool(m.ok) ?? false } : null),
   dock: (m) => (Array.isArray(m.apps) ? pick({ apps: m.apps.slice(0, 300).map(app).filter(Boolean), others: Array.isArray(m.others) ? m.others.slice(0, 64).map(other) : undefined, trash: bool(m.trash), trashTitle: str(m.trashTitle, 100) }) : null),
   'dock-opened': (m) => ({ ok: bool(m.ok) ?? false, ...(m.trash === true ? { trash: true } : str(m.name, 200) ? { name: m.name } : {}), ...(m.asking === true ? { asking: true } : {}), ...(m.late === true ? { late: true } : {}) }),
-  fitted: (m) => (int(m.id) !== undefined ? pick({ id: m.id, ok: bool(m.ok) ?? false, width: int(m.width), height: int(m.height) }) : null),
-  'clipboard-busy': () => ({}),
+  fitted: (m) => (int(m.id) !== undefined ? pick({ id: m.id, ok: bool(m.ok) ?? false, width: int(m.width), height: int(m.height), n: reqNo(m.n) }) : null),
+  'clipboard-busy': (m) => pick({ n: reqNo(m.n) }),
 };
 export function vetFromMember(text) {
   try {

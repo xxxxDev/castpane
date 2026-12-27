@@ -89,7 +89,8 @@ const MESSAGES = {
   // Well-formed only: a lone surrogate cannot be written as JSON the capture core reads.
   text: (m) => (typeof m.s === 'string' && m.s.length >= 1 && m.s.length <= TEXT_MAX && m.s.isWellFormed() ? { s: m.s } : null),
   probe(m) { const p = at(m); return p && int(m.n, 0, 2 ** 31 - 1) ? { ...p, n: m.n } : null; },
-  'clipboard-get': none,
+  // n: the page's number for the request, given back in its answer (docs/protocol.md).
+  'clipboard-get': (m) => numbered(m, {}),
   // The Mac's apps for the home (docs/protocol.md); an app started by its bundle id, which
   // the capture core starts only when it is one it lists; a window made the device's shape.
   apps: none, unfit: none,
@@ -115,12 +116,17 @@ const MESSAGES = {
   // newWindow: a new window of the app (its ⌘N), a boolean only.
   launch: (m) => (typeof m.bundle === 'string' && /^[A-Za-z0-9._-]{1,200}$/.test(m.bundle) && (m.newWindow === undefined || typeof m.newWindow === 'boolean')
     ? { bundle: m.bundle, ...(m.newWindow === true ? { newWindow: true } : {}) } : null),
-  fit: (m) => (int(m.id, 0, 0xffffffff) && int(m.width, 240, 8000) && int(m.height, 240, 8000) ? { id: m.id, width: m.width, height: m.height } : null),
+  fit: (m) => (int(m.id, 0, 0xffffffff) && int(m.width, 240, 8000) && int(m.height, 240, 8000) ? numbered(m, { id: m.id, width: m.width, height: m.height }) : null),
   // The Mac's password for its lock screen: passed on once, never logged or kept.
   unlock: (m) => (typeof m.s === 'string' && m.s.length >= 1 && m.s.length <= 256 && m.s.isWellFormed() ? { s: m.s } : null),
-  'clipboard-set': (m) => (typeof m.s === 'string' && m.s.length >= 1 && m.s.length <= CLIPBOARD_MAX && m.s.isWellFormed() ? { s: m.s } : null),
+  'clipboard-set': (m) => (typeof m.s === 'string' && m.s.length >= 1 && m.s.length <= CLIPBOARD_MAX && m.s.isWellFormed() ? numbered(m, { s: m.s }) : null),
 };
 const FROM_PAGE = new Set(Object.keys(MESSAGES));
+// A request's number, kept when the page gave one in range (absent or anything else: none, and
+// the request goes on as a page from before would send it).
+function numbered(m, fields) { return m.n !== undefined && int(m.n, 1, 2 ** 31 - 1) ? { ...fields, n: m.n } : fields; }
+// The answer that a clipboard request came too soon, with that request's number when it had one.
+const clipboardBusy = (clean) => (clean?.n ? { t: 'clipboard-busy', n: clean.n } : { t: 'clipboard-busy' });
 // The message as passed on to the capture core: {t, …its checked fields}, or null when
 // it is to be dropped. Only for a type in FROM_PAGE.
 function fromPage(msg) {
@@ -182,7 +188,13 @@ function connectHost({ home = HOME() } = {}) {
 const sharedPasses = createPasses();
 
 // members: server/members.js, the other Macs (docs/multi-mac.md), or null for this Mac alone.
-function installRemoteRoutes(app, { verifyToken, auth = require('./controllers/authController'), passes = sharedPasses, home = HOME, members = null, standingIn = null, publicOrigin = () => require('./siteConfig').publicOrigin(), trustedOf = () => require('./services/trustedDevices').sharedTrustedDevices(), usersOf = () => require('./stores').usersDB } = {}) {
+// An address on Cloudflare's quick tunnels (a new name at each start), by its host name.
+function quickTunnelOrigin(origin) {
+  let host;
+  try { host = new URL(origin).hostname.toLowerCase().replace(/\.$/, ''); } catch { return true; }
+  return host === 'trycloudflare.com' || host.endsWith('.trycloudflare.com');
+}
+function installRemoteRoutes(app, { verifyToken, auth = require('./controllers/authController'), passes = sharedPasses, home = HOME, members = null, standingIn = null, publicOrigin = () => require('./siteConfig').publicOrigin(), connectionOf = () => require('./services/clientIp').connectionMode(), trustedOf = () => require('./services/trustedDevices').sharedTrustedDevices(), usersOf = () => require('./stores').usersDB } = {}) {
   const trust = require('./services/trustedDevices');
   const { isHttpsRequest } = require('./middlewares/requestGuards');
   const setTrustCookie = (req, res, value, expiresAt) => res.cookie(trust.COOKIE, value, trust.cookieOptions(isHttpsRequest(req), Math.max(0, expiresAt - Date.now())));
@@ -218,10 +230,11 @@ function installRemoteRoutes(app, { verifyToken, auth = require('./controllers/a
   });
   if (members) {
     // A one-time code for another Mac to join with, and this hub's address for it. Only
-    // with a stable HTTPS address: a member keeps it.
+    // with a stable HTTPS address: a member keeps it. A quick tunnel's address changes at
+    // each start, so a member that joined by it would lose this Mac at the next one.
     app.post('/api/remote/members/code', ...chain, (req, res) => {
       const origin = publicOrigin();
-      if (!origin.startsWith('https://')) return res.status(409).json({ message: 'This Mac needs its own HTTPS address first', code: 'NO_PUBLIC_ADDRESS' });
+      if (!origin.startsWith('https://') || connectionOf() === 'quick' || quickTunnelOrigin(origin)) return res.status(409).json({ message: 'This Mac needs its own HTTPS address first', code: 'NO_PUBLIC_ADDRESS' });
       const issued = members.code();
       audit({ source: 'members', action: 'code', username: req.username, ip: resolveClientIp(req) });
       res.json({ ...issued, hub: origin });
@@ -367,17 +380,26 @@ function installRemote(server, { passes = sharedPasses, connect = connectHost, m
       if (standingIn) { if (machine === 'local') return reject(404); if (machine === standingIn.self) machine = 'local'; }
       if (machine !== 'local' && !members?.has(machine)) return reject(404);
       if (socket.destroyed) return;
-      wss.handleUpgrade(req, socket, head, (ws) => serve(ws, { principal, token, pass, machine, ip: resolveClientIp(req) }));
+      // The page's name for this connection, and the one of its own it follows when it connects
+      // again by itself (docs/protocol.md): letters and digits, or none.
+      const name = (k) => { const v = url.searchParams.get(k) || '';return /^[A-Za-z0-9_-]{1,64}$/.test(v) ? v : ''; };
+      wss.handleUpgrade(req, socket, head, (ws) => serve(ws, { principal, token, pass, machine, ip: resolveClientIp(req), page: name('page'), was: name('was') }));
     } catch (e) { reject(e.status || 500); }
   });
 
-  async function serve(ws, { principal, token, pass, machine = 'local', ip }) {
+  async function serve(ws, { principal, token, pass, machine = 'local', ip, page = '', was = '' }) {
+    // A page connecting again by itself (its direct link gone, back in sight) after another page
+    // took over from it: not taken back. It is told as the one replaced is.
+    if (was && current && current.page !== was) {
+      try { ws.send(JSON.stringify({ t: 'closed', reason: 'replaced' })); ws.close(); } catch { /* gone */ }
+      return;
+    }
     // One viewer at a time: a new page takes over from the last one.
     if (current) current.close('replaced');
     let host = null, closed = false, timer = null, dropping = false, video = 0, checking = false, direct = null;
     const started = Date.now();
     const member = machine !== 'local';
-    const me = { close: (reason) => close(reason), username: principal.username, userId: principal.id, token, since: new Date(started).toISOString(), ...(member ? { machine: members.name(machine) } : {}) };
+    const me = { close: (reason) => close(reason), page, username: principal.username, userId: principal.id, token, since: new Date(started).toISOString(), ...(member ? { machine: members.name(machine) } : {}) };
     const seen = { userId: principal.id, token };
     current = me; last = seen;
     const sendJson = (o) => { if (ws.readyState === 1) ws.send(JSON.stringify(o)); };
@@ -527,7 +549,7 @@ function installRemote(server, { passes = sharedPasses, connect = connectHost, m
       const clipboard = clean.t.startsWith('clipboard-');
       // The clipboard: at most one use a second; the page is told when it was too soon.
       if (clipboard) {
-        if (Date.now() - lastClipboard < 1000) return sendJson({ t: 'clipboard-busy' });
+        if (Date.now() - lastClipboard < 1000) return sendJson(clipboardBusy(clean));
         lastClipboard = Date.now();
       }
       // A password try at most every 3 seconds, each in the log (without it).
@@ -573,4 +595,4 @@ function installRemote(server, { passes = sharedPasses, connect = connectHost, m
   };
 }
 
-module.exports = { installRemoteRoutes, installRemote, createPasses, readHostToken, hostRunning, connectHost, FROM_PAGE, fromPage, HOME };
+module.exports = { installRemoteRoutes, quickTunnelOrigin, clipboardBusy, installRemote, createPasses, readHostToken, hostRunning, connectHost, FROM_PAGE, fromPage, HOME };
