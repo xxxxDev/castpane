@@ -439,10 +439,8 @@ actor Session {
     /// One password try at a time for the whole app, every viewer's together, and one every
     /// 3 seconds at most.
     private static let unlockGate = OSAllocatedUnfairLock(initialState: (busy: false, last: Date.distantPast))
-    /// A Mac unlocked from Remote, or used at its lock screen from Remote, is locked again
-    /// when that viewer leaves (or when Castpane stops). One a person unlocked at the Mac
-    /// itself is left alone.
-    private static let relockPending = OSAllocatedUnfairLock(initialState: false)
+    /// Whether the Mac is to be locked again when the viewer leaves (Relock.swift).
+    static let lockAgain = Relock()
 
     /// The password typed into the lock screen (woken first), and whether the Mac unlocked.
     /// Each key goes only while the Mac is still locked: a Mac unlocked meanwhile (by its
@@ -461,7 +459,7 @@ actor Session {
         let link = self.link
         let stillLocked = { !link.isClosed && Wake.locked }
         guard stillLocked() else { link.send(json: ["t": "unlocked", "ok": !Wake.locked]); return }
-        Self.relockPending.withLock { $0 = true }
+        Self.lockAgain.used()
         guard input.typeKeys(password, while: stillLocked), stillLocked() else { link.send(json: ["t": "unlocked", "ok": !Wake.locked]); return }
         input.key(code: "Enter", down: true, mods: []); input.key(code: "Enter", down: false, mods: [])
         var ok = false
@@ -471,20 +469,10 @@ actor Session {
         if ok { link.send(json: ["t": "locked", "locked": false]) }
     }
 
-    /// Input from the viewer while the Mac is locked: its lock screen used from Remote.
-    private func noteLockedInput() {
-        if Wake.locked { Self.relockPending.withLock { $0 = true } }
-    }
-
     /// Locked again as it was found, when it was unlocked from Remote. Also run when
     /// Castpane stops, which a viewer's queued end might not wait for.
-    static func relock() {
-        // Still locked while a password is being checked: kept for the relock after it.
-        let locked = Wake.locked, checking = unlockGate.withLock { $0.busy }
-        guard relockPending.withLock({ p -> Bool in let was = p; if !(locked && checking) { p = false }; return was }), !locked else { return }
-        if !Lock.now() { log.error("the Mac could not be locked again after Remote unlocked it") }
-    }
-    fileprivate static let log = Logger(subsystem: "io.github.castpane", category: "session")
+    static func relock() { lockAgain.left() }
+    static let log = Logger(subsystem: "io.github.castpane", category: "session")
 
     private func checkWindows() {
         guard !link.isClosed, CGPreflightScreenCaptureAccess() else { return }
@@ -626,7 +614,7 @@ actor Session {
         case let .move(x, y):
             if let p = place(x, y) { input.move(to: p) }
         case let .button(b, down, x, y):
-            if down { noteLockedInput() }
+            if down { Self.lockAgain.used() }
             if let p = place(x, y) {
                 input.button(b, down: down, at: p)
                 // After a click, whether a text field now has the focus: the page offers its keyboard.
@@ -646,10 +634,10 @@ actor Session {
         case let .scroll(dx, dy, x, y):
             if let p = place(x, y) { input.scroll(dx: dx, dy: dy, at: p) }
         case let .key(code, down, mods):
-            if down { noteLockedInput() }
+            if down { Self.lockAgain.used() }
             input.key(code: code, down: down, mods: mods); if !down { reportCaret() }
         case let .text(s):
-            noteLockedInput(); input.type(s); reportCaret()
+            Self.lockAgain.used(); input.type(s); reportCaret()
         case let .unlock(password):
             queued { await self.unlock(password) }
         case let .clipboardGet(n):

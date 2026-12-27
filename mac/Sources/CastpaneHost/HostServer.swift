@@ -78,6 +78,10 @@ public final class HostServer: @unchecked Sendable {
         Session.relock()
     }
 
+    /// After `stop`, before the app quits: waits while the Mac may still unlock by a password
+    /// a viewer gave just before leaving (Relock), so that it is locked again.
+    public static func lockSettled() async { await Session.lockAgain.settled() }
+
     /// Ends the current viewer's connection, if any; the listener stays.
     public func disconnect() {
         let link = lock.withLock { current }

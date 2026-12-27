@@ -132,7 +132,8 @@ final class AppModel: ObservableObject {
     private var shuttingDown = false
 
     /// Stops everything; returns once the server and cloudflared have exited (SIGKILL
-    /// after a few seconds if they do not), without blocking the main thread.
+    /// after a few seconds if they do not), and the Mac is locked again where a viewer who
+    /// has just left gave its password, without blocking the main thread.
     func shutdown() async {
         shuttingDown = true
         poll?.invalidate()
@@ -143,6 +144,7 @@ final class AppModel: ObservableObject {
         await tunnel.shutdown()
         await standbyTunnel.shutdown()
         await server.value
+        await HostServer.lockSettled()
     }
 
     /// The executables a pid file may name for a left-behind child to be ended: inside
