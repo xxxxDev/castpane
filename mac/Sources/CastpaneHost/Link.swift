@@ -75,6 +75,13 @@ final class Link: @unchecked Sendable {
 
     var isClosed: Bool { lock.withLock { closed } }
 
+    /// One last message, then closed: the close waits its turn behind the message's write (a
+    /// plain close right after a send would drop it).
+    func close(after json: [String: Any]) {
+        send(json: json)
+        writes.async { [self] in close() }
+    }
+
     /// Writes all of `bytes` without ever blocking in the kernel: a full socket is waited
     /// on with poll() in short steps, so a close (which macOS does not let wake a blocked
     /// write) ends the wait within a quarter of a second.

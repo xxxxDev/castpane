@@ -170,15 +170,21 @@ actor Session {
     private nonisolated let token: String
     private nonisolated let onHello: @Sendable () -> Bool
     private nonisolated let trusted = OSAllocatedUnfairLock(initialState: false)
-    /// The viewer's session this one took over from (HostServer): nothing this one is asked is
-    /// done until that one's end has run (its window put back, its keys and buttons let go, the
-    /// Mac locked again where it was unlocked from there), so none of that lands on this one's.
+    /// The viewer's session this one took over from (HostServer), kept until that one has ended:
+    /// nothing this one is asked is done until that one's end has run (its windows put back, its
+    /// keys and buttons let go, the Mac locked again where it was unlocked from there), so none
+    /// of that lands on this one's.
     private nonisolated let follows = OSAllocatedUnfairLock<Session?>(initialState: nil)
-    /// Set once this session's end has run.
+    /// Set once this session's own end has run.
     private nonisolated let ended = OSAllocatedUnfairLock(initialState: false)
     /// Longest wait for the session before to end: a start under way there takes up to about
-    /// 12.5 s (a window made its shape); past this the viewer is served anyway.
+    /// 12.5 s (a window made its shape). Past this the viewer is not served at all: it is told
+    /// (`error`, where `hello`, `busy`) and closed, to try again, rather than served while the one
+    /// before is still putting things back.
     static let followLimit: TimeInterval = 20
+    /// Whether this session was ever served (its hello answered with the status): one that was
+    /// not does nothing it is asked and has nothing to put back when it ends.
+    private var served = false
     private nonisolated let events: AsyncStream<Event>
     private nonisolated let feed: AsyncStream<Event>.Continuation
     private nonisolated let video = VideoGate()
@@ -263,14 +269,28 @@ actor Session {
     /// Set before its hello is answered: the session it takes over from.
     nonisolated func follow(_ previous: Session?) { follows.withLock { $0 = previous } }
 
-    /// Whether this session's end has run.
-    nonisolated var hasEnded: Bool { ended.withLock { $0 } }
+    /// Whether this session's end has run, and the end of every session before it that had not
+    /// when it took over: one that came and went while the session before it was still putting
+    /// things back does not let the next one past that session. One before that has itself
+    /// ended is stepped over to the one it waited for, so the line never grows with those that
+    /// came and went.
+    nonisolated var hasEnded: Bool {
+        guard ended.withLock({ $0 }) else { return false }
+        return follows.withLock { before -> Bool in
+            while let b = before {
+                guard b.ended.withLock({ $0 }) else { return false }
+                before = b.follows.withLock { $0 }
+            }
+            return true
+        }
+    }
 
-    /// Waits (a little at a time) until this session's end has run, at most `limit` seconds.
-    nonisolated func waitEnded(limit: TimeInterval) async {
+    /// Waits (a little at a time) until this session has ended, at most `limit` seconds, and no
+    /// longer than `givenUp` says (the one waiting has gone): whether it has ended.
+    nonisolated func waitEnded(limit: TimeInterval, unless givenUp: @Sendable () -> Bool = { false }) async -> Bool {
         let until = Date().addingTimeInterval(limit)
-        while !hasEnded && Date() < until { try? await Task.sleep(nanoseconds: 20_000_000) }
-        if !hasEnded { Self.log.error("the session before had not ended in time; the next one goes on") }
+        while !hasEnded && Date() < until && !givenUp() { try? await Task.sleep(nanoseconds: 20_000_000) }
+        return hasEnded
     }
 
     /// The connection ended: stop after whatever start is under way, on the session
@@ -285,20 +305,32 @@ actor Session {
             switch event {
             case .hello:
                 // The viewer before's session ends first (its clean-up runs in its own order):
-                // what this one is asked waits behind it, as the stream keeps it.
-                if let previous = follows.withLock({ p -> Session? in defer { p = nil }; return p }) {
-                    await previous.waitEnded(limit: Self.followLimit)
+                // what this one is asked waits behind it, as the stream keeps it. Not ended in
+                // time: this one is told and closed, never served (what it asked meanwhile is
+                // not done, now or later). Gone itself meanwhile: not served either.
+                if let previous = follows.withLock({ $0 }) {
+                    let link = self.link
+                    let over = await previous.waitEnded(limit: Self.followLimit, unless: { link.isClosed })
+                    if !over && !link.isClosed {
+                        Self.log.error("the session before had not ended in time; this one is told to try again")
+                        link.close(after: ["t": "error", "where": "hello", "message": "busy"])
+                    }
+                    if !over || link.isClosed { continue }
                 }
+                served = true
                 link.send(json: Self.status())
                 if Wake.needed { Wake.display() }
                 watchWindows()
                 watchClipboard()
             case .request(let r):
-                route(r)
+                if served { route(r) }
             case .end:
                 watcher?.cancel()
                 clipboardWatcher?.cancel()
                 let ended = self.ended
+                // Never served: it moved no window, held no key and unlocked nothing. What is
+                // to be put back or locked again is the session before's to do, not this one's.
+                guard served else { ended.withLock { $0 = true }; continue }
                 queued {
                     await self.unfit(); await self.stop(); await self.restore(); Self.relock()
                     ended.withLock { $0 = true }
@@ -404,8 +436,11 @@ actor Session {
         // The Mac's own resolution changed while a display was shown: the clicks went where
         // the old size put them, and the picture kept its old shape, until a reconnect.
         // The same display is started again at its new size.
-        if let s = lastStart, s.kind == "display", target != nil, Self.displaysSignature() != displaysAtStart {
-            queued { await self.start(kind: s.kind, id: s.id, maxWidth: s.maxWidth, fps: s.fps, bitrate: s.bitrate, hevc: s.hevc) }
+        // One at a time, in its turn after what the page asked before it, and only if that
+        // display is still what is shown by then (startAgain).
+        if !againQueued, let s = lastStart, s.kind == "display", target != nil, Self.displaysSignature() != displaysAtStart {
+            againQueued = true
+            queued { await self.startAgain() }
         }
         let sig = Self.windowSignature()
         if sig != lastSignature || Date().timeIntervalSince(lastListed) > 20 {
@@ -454,6 +489,9 @@ actor Session {
          "raise": true,
          // clipboard-get, clipboard-set and fit take a number `n`, given back in their answers.
          "numbered": true,
+         // start takes a number of its own, `sn`, given back in its answer (started, or an error where
+         // start), and a picture started again by the Mac itself says `own`.
+         "startNumbered": true,
          // shots up to 2400 wide (CastpaneOS's windows behind as sharp as their boxes on a large
          // screen); a Mac from before takes 1200 at most.
          "wideShots": true]
@@ -481,8 +519,8 @@ actor Session {
                 do { link.send(json: ["t": "list", "items": try await Catalog.list(thumbWidth: width)]) }
                 catch { link.send(json: ["t": "error", "where": "list", "message": error.localizedDescription]) }
             }
-        case let .start(kind, id, maxWidth, fps, bitrate, hevc, cursor):
-            queued { await self.start(kind: kind, id: id, maxWidth: maxWidth, fps: fps, bitrate: bitrate, hevc: hevc, cursor: cursor) }
+        case let .start(kind, id, maxWidth, fps, bitrate, hevc, cursor, n):
+            queuedWhileOpen { await self.start(kind: kind, id: id, maxWidth: maxWidth, fps: fps, bitrate: bitrate, hevc: hevc, cursor: cursor, n: n) }
         case .stop: queued { await self.unfit(); await self.stop(); await self.restore() }
         case .stopKeeping: queued { await self.keepFitted(); await self.stop(); await self.restore() }
         case .apps:
@@ -495,7 +533,7 @@ actor Session {
             let link = self.link
             if newWindow { Self.newWindow(link, bundle);break }
             Task { @MainActor in link.send(json: ["t": "launched", "bundle": bundle, "ok": Apps.launch(bundle)]) }
-        case let .fit(id, width, height, n, keep): queued { await self.fit(CGWindowID(id), CGSize(width: width, height: height), n: n, keep: keep) }
+        case let .fit(id, width, height, n, keep): queuedWhileOpen { await self.fit(CGWindowID(id), CGSize(width: width, height: height), n: n, keep: keep) }
         case .unfit: queued { await self.unfit() }
         case let .close(id): queued { await self.close(CGWindowID(id)) }
         case let .minimize(id): queued { await self.minimize(CGWindowID(id)) }
@@ -575,8 +613,8 @@ actor Session {
                 await self.clipboardWritten(NSPasteboard.general.changeCount)
                 link.send(json: n > 0 ? ["t": "clipboard-set", "n": n] : ["t": "clipboard-set"])
             }
-        case .invalid(let t):
-            if t == "start" { link.send(json: ["t": "error", "where": "start", "message": "invalid request"]) }
+        case let .invalid(t, n):
+            if t == "start" { link.send(json: Self.startAnswer(["t": "error", "where": "start", "message": "invalid request"], n: n)) }
         }
     }
 
@@ -593,6 +631,23 @@ actor Session {
     private func queued(_ job: @escaping @Sendable () async -> Void) {
         let previous = chain
         chain = Task { await previous?.value; await job() }
+    }
+
+    /// As `queued`, for what only serves the viewer's picture (a window made its shape, a picture
+    /// started): not done at all once the connection has closed. A viewer that asked for several
+    /// and left would else have each done in turn, for nobody, before its windows are put back
+    /// and its keys let go (and the next viewer kept waiting for that).
+    private func queuedWhileOpen(_ job: @escaping @Sendable () async -> Void) {
+        let link = self.link
+        queued { if !link.isClosed { await job() } }
+    }
+
+    /// A start's answer (`started`, or an error where `start`) with what tells the page whose it
+    /// is: the request's number (`sn`), or `own` for a picture the Mac started again by itself.
+    static func startAnswer(_ fields: [String: Any], n: Int, own: Bool = false) -> [String: Any] {
+        var out = fields
+        if own { out["own"] = true } else if n > 0 { out["sn"] = n }
+        return out
     }
 
     /// The text cursor as 0…1 across the picture [x, y, w, h], if it is in what is shown.
@@ -653,7 +708,10 @@ actor Session {
         return (max(64, Int(w) & ~1), max(64, Int(h) & ~1))
     }
 
-    private func start(kind: String, id: Int, maxWidth: Int, fps: Int, bitrate: Int, hevc: Bool, cursor: Bool = true) async {
+    /// `n`: the page's number for this start, given back in its answer. `own`: started again by
+    /// the Mac itself (startAgain), and said so.
+    private func start(kind: String, id: Int, maxWidth: Int, fps: Int, bitrate: Int, hevc: Bool, cursor: Bool = true, n: Int = 0, own: Bool = false) async {
+        let answer = { (fields: [String: Any]) -> [String: Any] in Self.startAnswer(fields, n: n, own: own) }
         // Another window or a display shown: the one made the device's shape goes back.
         var steps = Steps("start")
         defer { steps.done() }
@@ -671,7 +729,7 @@ actor Session {
             let found0 = try await Catalog.target(kind: kind, id: id)
             steps.mark("list")
             guard let found = found0 else {
-                link.send(json: ["t": "error", "where": "start", "message": "gone"]); return
+                link.send(json: answer(["t": "error", "where": "start", "message": "gone"])); return
             }
             // Pixels, not points: a Retina display's full detail, scaled down to fit maxWidth.
             let backing = await MainActor.run { NSScreen.main?.backingScaleFactor ?? 2 }
@@ -680,7 +738,7 @@ actor Session {
             let mode = kind == "display" && id != Catalog.allDisplays ? CGDisplayCopyDisplayMode(CGDirectDisplayID(id)) : nil
             let scale = mode.map { CGFloat($0.pixelWidth) / max(1, CGFloat($0.width)) } ?? backing
             let w = found.size.width * max(1, scale), h = found.size.height * max(1, scale)
-            guard w.isFinite, h.isFinite else { link.send(json: ["t": "error", "where": "start", "message": "gone"]); return }
+            guard w.isFinite, h.isFinite else { link.send(json: answer(["t": "error", "where": "start", "message": "gone"])); return }
             let (width, height) = Self.pictureSize(width: w, height: h, maxWidth: maxWidth, maxPixels: found.parts.isEmpty ? Self.maxPicturePixels : Self.allDisplaysPixels)
             let link = self.link
             let output: ScreenEncoder.Output = { data, key, micros, codec in
@@ -713,12 +771,12 @@ actor Session {
             try await capture.start(shown, width: width, height: height, fps: fps, cursor: cursor)
             steps.mark("capture")
             if let wid = shown.windowID { followCut(wid, display: shown.display, cut: shown.crop != nil) }
-            link.send(json: ["t": "started", "kind": kind, "id": id, "width": width, "height": height, "fps": fps])
+            link.send(json: answer(["t": "started", "kind": kind, "id": id, "width": width, "height": height, "fps": fps]))
             // Whether a text field already has the focus, so the page knows where it starts.
             link.send(json: ["t": "focus", "editable": input.focusEditable(), "initial": true])
             steps.mark("focus")
         } catch {
-            link.send(json: ["t": "error", "where": "start", "message": error.localizedDescription])
+            link.send(json: answer(["t": "error", "where": "start", "message": error.localizedDescription]))
         }
     }
 
@@ -946,9 +1004,26 @@ actor Session {
         await stop()
         link.send(json: ["t": "stopped", "reason": "the window was closed", "closed": true])
     }
-    private func restartCut(_ wid: CGWindowID) async {
-        guard target?.windowID == wid, let s = lastStart, s.kind == "window", s.id == Int(wid) else { return }
-        await start(kind: s.kind, id: s.id, maxWidth: s.maxWidth, fps: s.fps, bitrate: s.bitrate, hevc: s.hevc, cursor: lastCursor)
+    /// The picture shown started again by the Mac itself, with what it was last started with: a
+    /// display whose size or arrangement changed, or (`window`) a window whose cut no longer fits
+    /// its display. In its turn in the queue, after whatever the page asked before it, and only
+    /// if that picture is still the one shown by then: one the page has since turned from, or
+    /// stopped, is not started in its place. Its `started` (or error) says `own`.
+    private var againQueued = false
+    private func startAgain(window wid: CGWindowID? = nil) async {
+        if wid == nil { againQueued = false }
+        guard !link.isClosed, let t = target, let s = lastStart else { return }
+        if let wid {
+            guard s.kind == "window", s.id == Int(wid), t.windowID == wid else { return }
+        } else {
+            guard s.kind == "display", t.windowID == nil, Self.displaysSignature() != displaysAtStart else { return }
+        }
+        await start(kind: s.kind, id: s.id, maxWidth: s.maxWidth, fps: s.fps, bitrate: s.bitrate, hevc: s.hevc, cursor: lastCursor, own: true)
+    }
+
+    private func restartCut(_ wid: CGWindowID) {
+        guard target?.windowID == wid else { return }
+        queued { await self.startAgain(window: wid) }
     }
 
     func stop() async {

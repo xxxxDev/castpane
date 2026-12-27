@@ -23,8 +23,9 @@ public final class HostServer: @unchecked Sendable {
     private var current: Link?
     /// Connections still waiting for their hello.
     private var waiting: [ObjectIdentifier: Link] = [:]
-    /// Each connection's session, and the viewer's: a new viewer's session waits for the one
-    /// before to end (Session.follow).
+    /// Each connection's session, and the last one made the viewer (kept after it has gone): a
+    /// new viewer's session waits for that one to end, and for any before it that has not
+    /// (Session.follow), and is not served until they have.
     private var sessions: [ObjectIdentifier: Session] = [:]
     private var currentSession: Session?
     private let lock = NSLock()

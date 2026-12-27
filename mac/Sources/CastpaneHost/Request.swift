@@ -37,7 +37,11 @@ enum Request: Equatable, Sendable {
     case listSized(Int)
     /// Pictures of a few windows (CastpaneOS's desk, those not in front), this wide.
     case shots(ids: [Int], width: Int)
-    case start(kind: String, id: Int, maxWidth: Int, fps: Int, bitrate: Int, hevc: Bool = false, cursor: Bool = true)
+    /// `n`: the page's number for this start (`sn` on the wire, 1…2³¹−1; its own name, apart from
+    /// the `n` of the clipboard and fit), given back in its answer (`started`, or an error where
+    /// `start`), so the answer is that start's and not a start of the Mac's own; 0 when the page
+    /// gave none.
+    case start(kind: String, id: Int, maxWidth: Int, fps: Int, bitrate: Int, hevc: Bool = false, cursor: Bool = true, n: Int = 0)
     case move(x: Double, y: Double)
     case button(Int, down: Bool, x: Double, y: Double)
     case probe(x: Double, y: Double, n: Double)
@@ -74,8 +78,9 @@ enum Request: Equatable, Sendable {
     case dockOpenTrash
     /// The Mac's password typed into its lock screen; never kept or logged.
     case unlock(String)
-    /// A known request with a field out of shape; `t` is what it was, for an error answer.
-    case invalid(String)
+    /// A known request with a field out of shape; `t` is what it was, for an error answer (with
+    /// the request's number, when it had a good one).
+    case invalid(String, n: Int = 0)
 
     /// Display and window ids are 32-bit (CGDirectDisplayID, CGWindowID).
     static let ids = 0...Int(UInt32.max)
@@ -173,9 +178,9 @@ enum Request: Equatable, Sendable {
                   // The Mac's pointer in the picture or not (a computer's page has its own): a
                   // JSON boolean only, drawn when not given.
                   msg["cursor"] == nil || (msg["cursor"] as? NSNumber).map({ CFGetTypeID($0) == CFBooleanGetTypeID() }) == true
-            else { return .invalid(t) }
+            else { return .invalid(t, n: number(msg["sn"])) }
             return .start(kind: kind, id: id, maxWidth: maxWidth, fps: fps, bitrate: bitrate, hevc: msg["codec"] as? String == "hevc",
-                          cursor: (msg["cursor"] as? NSNumber)?.boolValue ?? true)
+                          cursor: (msg["cursor"] as? NSNumber)?.boolValue ?? true, n: number(msg["sn"]))
         case "move":
             guard let (x, y) = point() else { return .invalid(t) }
             return .move(x: x, y: y)
