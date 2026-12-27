@@ -42,6 +42,9 @@ what protects that, where the secrets are, and what Castpane cannot stop.
   is locked again when that viewer leaves (a page that stops answering is dropped within about
   30 seconds; a Mac joined to another waits up to about a minute when that other Mac itself
   goes silent) and when Castpane quits; one a person unlocked at the Mac itself is left alone.
+  A Mac still locked as that viewer leaves is watched for 15 seconds from their last press, as
+  macOS may still be checking a password, and is locked as soon as it unlocks, also when it was
+  unlocked at its own keyboard within those seconds, or within a second of being locked.
   If Castpane crashes, the Mac stays as it was.
 
 ## What Castpane guarantees
