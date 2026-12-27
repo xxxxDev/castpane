@@ -15,6 +15,8 @@ const bool = (v) => (typeof v === 'boolean' ? v : undefined);
 const reqNo = (v) => (Number.isInteger(v) && v >= 1 && v <= 2 ** 31 - 1 ? v : undefined);
 // A start (or its error) the Mac says is of its own making: a JSON true only.
 const own = (v) => (v === true ? true : undefined);
+// How long the clean-up a refused hello waited for has gone on: whole seconds, a day at most.
+const secs = (v) => (Number.isInteger(v) && v >= 0 ? Math.min(v, 86400) : undefined);
 const rect = (v) => (Array.isArray(v) && v.length === 4 && v.every((x) => num(x) !== undefined) ? v : undefined);
 const pick = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 function item(x) {
@@ -52,7 +54,7 @@ const SHAPES = {
   focus: (m) => pick({ editable: bool(m.editable) ?? false, caret: rect(m.caret), initial: bool(m.initial) }),
   caret: (m) => (rect(m.caret) ? { caret: m.caret } : null),
   probe: (m) => pick({ editable: bool(m.editable) ?? false, n: int(m.n) ?? 0 }),
-  error: (m) => pick({ where: str(m.where, 32) ?? '', message: str(m.message, 200) ?? '', code: str(m.code, 32), sn: reqNo(m.sn), own: own(m.own) }),
+  error: (m) => pick({ where: str(m.where, 32) ?? '', message: str(m.message, 200) ?? '', code: str(m.code, 32), sn: reqNo(m.sn), own: own(m.own), for: secs(m.for) }),
   clipboard: (m) => pick({ s: str(m.s, 100000), truncated: bool(m.truncated), empty: bool(m.empty), concealed: bool(m.concealed), notAllowed: bool(m.notAllowed), denied: bool(m.denied), error: bool(m.error), n: reqNo(m.n) }),
   'clipboard-set': (m) => pick({ n: reqNo(m.n) }),
   'clipboard-changed': () => ({}),
