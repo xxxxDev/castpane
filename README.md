@@ -151,7 +151,11 @@ back, with touch modes made for a small screen.
   point, which can be far away. The page and the Mac therefore try to reach each other directly
   (WebRTC, finding their way through routers with public STUN), and the picture, your input and
   the Mac's answers take that shorter path, to a Mac that joined this one as well; when it
-  cannot connect, or stops, the tunnel carries them as before. The top of a Mac's home and of
+  cannot connect, the tunnel carries them as before, and when it stops, the page connects again
+  through the tunnel, to the same window or screen, without the direct link for two minutes
+  (a Mac unlocked from the page is locked again then, as when leaving, and asks for its
+  password again).
+  The top of a Mac's home and of
   CastpaneOS, and the picture's numbers, show the round trip and whether it is direct or
   relayed. **Settings › Remote › Direct link** picks Cloudflare's and Google's STUN,
   Cloudflare's alone, or off, for that device, and a connection open then connects again with

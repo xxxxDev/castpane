@@ -27,7 +27,7 @@ again only while the member still has a connection of its own turned on, so that
 turned off.
 
 The hub needs a stable HTTPS address (own domain or Tailscale): a quick tunnel's address
-changes at every start. Removing a Mac on the hub (or **Leave** on the member) ends it: the
+changes at every start, so the hub gives no pairing code on one (`NO_PUBLIC_ADDRESS`). Removing a Mac on the hub (or **Leave** on the member) ends it: the
 hash or the secret is deleted and the link closed.
 
 ## A session on a member
