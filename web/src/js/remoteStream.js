@@ -28,7 +28,7 @@ export function hevcDecodes() {
 // page, was: this connection's name for the server, and the one of this page's it follows when the
 // page makes the connection again by itself (server/remote.js: not taken if another page has the
 // Mac since).
-export function openRemote({ pass, machine = '', canvas, direct: directPref = 'both', page = '', was = '', onMessage = () => {}, onState = () => {}, onStats = () => {}, onLink = () => {}, onCodecFailed = () => {}, onFrame = () => {} }) {
+export function openRemote({ pass, machine = '', canvas, direct: directPref = 'both', page = '', was = '', onMessage = () => {}, onState = () => {}, onStats = () => {}, onLink = () => {}, onCodecFailed = () => {}, onFrame = () => {}, mayAct = () => true }) {
   // The canvas first: without one (the page gone meanwhile) no socket is opened at all.
   if (!canvas) throw new Error('no canvas');
   const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
@@ -75,8 +75,33 @@ export function openRemote({ pass, machine = '', canvas, direct: directPref = 'b
     else if (msg.t === 'button' && Number.isInteger(msg.b)) { if (msg.down) downs.set('b' + msg.b, { t: 'button', b: msg.b, down: false, x: msg.x, y: msg.y });else downs.delete('b' + msg.b); }
   };
   const sendSocket = (msg) => { if (ws.readyState === 1) { ws.send(JSON.stringify(msg));noteDown(msg); } };
-  const send = (msg) => {
-    if (held) { held.push(msg);return; }
+  // What a message carries to the Mac's keyboard or pointer, and the key or button it lets go.
+  const acts = (m) => m.t === 'text' || m.t === 'scroll' || m.t === 'move' || ((m.t === 'key' || m.t === 'button') && m.down !== false);
+  const letsGo = (m) => (m.down !== false ? '' : m.t === 'key' ? 'k' + m.code : m.t === 'button' ? 'b' + m.b : '');
+  const pressOf = (m) => (m.down === false ? '' : m.t === 'key' ? 'k' + m.code : m.t === 'button' ? 'b' + m.b : '');
+  // Whether it goes. The page says when there is a picture to take what is typed and pointed
+  // (mayAct): with none, nothing of it goes (the Mac would give it to whatever it has in front).
+  // refused: the keys and buttons whose press did not go; let go, they are not let go there
+  // either. taken: those whose press did (or waits for the direct link): let go there whatever
+  // became of a repeat of it since.
+  const refused = new Set(), taken = new Set();
+  const goes = (m) => {
+    if (acts(m)) {
+      const k = pressOf(m), may = mayAct();
+      if (k) { if (may) { taken.add(k);refused.delete(k); } else if (!taken.has(k)) refused.add(k); }
+      return may;
+    }
+    const k = letsGo(m);
+    if (k) taken.delete(k);
+    return !k || !refused.delete(k);
+  };
+  const send = (msg, judged = false) => {
+    // Held back for the direct link: judged now, as it is typed, and sent in its order when the
+    // link is let go (what the page asked since, a stop or another start, comes after it). What
+    // cannot be taken now is not held at all: typed with nothing shown, it would else go to the
+    // window opened next.
+    if (held) { if (goes(msg)) held.push(msg);return; }
+    if (!judged && !goes(msg)) return;
     noteDown(msg);
     if (inputDirect && dc?.readyState === 'open') {
       const data = new TextEncoder().encode(JSON.stringify(msg)), CHUNK = 60 * 1024;
@@ -222,7 +247,7 @@ export function openRemote({ pass, machine = '', canvas, direct: directPref = 'b
     if (msg.t === 'echo') {
       if (msg.n === 0) {
         if (tail) tailOver();
-        if (held) { const q = held;held = null;inputDirect = direct;echoAnswered = echoN;for (const m of q) send(m); }
+        if (held) { const q = held;held = null;inputDirect = direct;echoAnswered = echoN;for (const m of q) send(m, true); }
         return;
       }
       if (Number.isSafeInteger(msg.n) && msg.n > echoAnswered) echoAnswered = msg.n;
@@ -265,6 +290,17 @@ export function openRemote({ pass, machine = '', canvas, direct: directPref = 'b
   }
   return {
     send,
+    // The Mac said the window shown closed or is gone: what was typed and pressed at it and is
+    // still held back for the direct link is not sent (it would go to whatever is in front
+    // there by now), nor is a key or button let go whose press is dropped here.
+    dropHeld() {
+      if (!held) return;
+      held = held.filter((m) => {
+        if (acts(m)) { const k = pressOf(m);if (k && !downs.has(k)) { taken.delete(k);refused.add(k); } return false; }
+        const k = letsGo(m);
+        return !k || !refused.delete(k);
+      });
+    },
     // Another picture follows (CastpaneOS's window in front changed): frames of the one before,
     // still being decoded, are dropped before they are drawn, and nothing is drawn again until
     // the new one's config and key frame.

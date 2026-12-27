@@ -11,14 +11,22 @@
     <!-- With the server out of reach the note above the page says so (App.vue); the list's
          own network error is not repeated here. What the stream says still shows. -->
     <f7-block v-if="error && !(connectionTrouble && error === listError)" class="remote-error" role="alert">{{ error }}</f7-block>
+    <!-- A Mac that did not take this page (still ending the viewer before): said of that Mac,
+         with a Retry by hand, until a connect begins. Not while a connection's picture is up
+         (see the list of Macs below). -->
+    <f7-block v-if="busyMac && busyTile" class="remote-error remote-busy" role="alert"><span>{{ busyMac.text }}</span><button type="button" class="remote-pill busy-retry" :disabled="streaming || !busyTile.running" @click="connect(busyTile)">{{ ct('重試') }}</button></f7-block>
 
     <!-- Another Mac stands in while the main one is away (docs/multi-mac.md). -->
     <f7-block v-if="standingIn" class="remote-standin" role="status"><f7-icon f7="arrow_2_squarepath" :size="18"/><span>{{ ct('「{hub}」離線，現在由「{name}」接手。可以照常使用遠端；帳號設定要等它回來才能改。').replace('{hub}', () => standingIn.hubName).replace('{name}', () => standingIn.name) }}</span></f7-block>
     <f7-block-title>{{ ct('連線到 Mac') }}</f7-block-title>
-    <div class="remote-tiles">
+    <!-- While a connection's picture is up it covers this page, and the list behind it takes
+         nothing (the keyboard's focus and an assistive tool reach behind what covers): a Mac
+         picked there would begin a connection over the one up, with what was chosen and still
+         waited for on that one going to the other Mac. Another Mac is picked after leaving. -->
+    <div class="remote-tiles" :inert="streaming">
       <!-- This Mac, then the other Macs that joined it (docs/multi-mac.md). -->
       <div v-for="m in machines" :key="m.id" class="remote-tile-wrap">
-        <button type="button" class="remote-tile" :class="{disabled: !m.running || !supported, member: !m.local}" @click="connect(m)">
+        <button type="button" class="remote-tile" :class="{disabled: !m.running || !supported, member: !m.local}" @click="streaming || connect(m)">
           <div class="remote-tile-shot"><img v-if="shots[m.id]" :src="shots[m.id]" alt=""/><f7-icon v-else f7="desktopcomputer" :size="44"/></div>
           <div class="remote-tile-name">{{ m.name }}</div>
           <div class="remote-tile-sub">{{ tileSub(m) }}</div>
@@ -176,7 +184,7 @@
         </div>
         <!-- The home: the Mac's Dock kept open at its left, under the bar, its open apps beside it. -->
         <!-- CastpaneOS: on a computer, the Mac's windows as windows of this page (components/CastpaneDesk.vue). -->
-        <CastpaneDesk v-if="appMode === 'os'" @app-menu="openDockMenu" ref="deskRef" :back="deskBackFor" :hint="deskHint" @lost="deskLost" :name="machineName" :stats="stats" :machine="machineId" :windows="orderedWindows" :icons="icons" :dock-apps="dockShown" :snaps="snaps" :others="dockOthers" :trash="dockTrash" @other="openDockOther" @trash="openDockTrash" @live="osFocus" @home="goHome" @all="osAllOpen = true;askIcons(true)" @desktop="goDesktop" @open="openWindow" @app="openApp" @close-window="closeWindow" @minimize="minimizeWindow"/>
+        <CastpaneDesk v-if="appMode === 'os'" @app-menu="openDockMenu" ref="deskRef" :back="deskBackFor" :hint="deskHint" :hint-win="deskHintWin" :hint-go="deskHintGo" @lost="deskLost" :name="machineName" :stats="stats" :machine="machineId" :windows="orderedWindows" :icons="icons" :dock-apps="dockShown" :snaps="snaps" :others="dockOthers" :trash="dockTrash" @other="openDockOther" @trash="openDockTrash" @live="osFocus" @chosen="osChosen" @home="goHome" @all="osAllOpen = true;askIcons(true)" @desktop="goDesktop" @open="openWindow" @app="openApp" @close-window="closeWindow" @minimize="minimizeWindow"/>
         <!-- A Dock app's menu (right click), over everything. -->
         <div v-if="dockMenu" class="remote-dock-menu-layer" @pointerdown.self="dockMenu = null" @contextmenu.prevent="$event.pointerType && $event.pointerType !== 'mouse' ? null : (dockMenu = null)">
           <div class="remote-home-menu remote-dock-menu" :style="{left: dockMenu.x + 'px', top: dockMenu.y + 'px'}">
@@ -195,7 +203,7 @@
           <img v-if="icons[launching]" :src="icons[launching]" alt=""/>
           <span class="remote-home-launching-text">{{ ct('正在打開「{name}」…').replace('{name}', () => launchingName) }}</span>
           <f7-preloader :size="18"/>
-          <button type="button" class="remote-home-launching-cancel" :title="ct('取消')" :aria-label="ct('取消')" @click="stopLaunch"><f7-icon f7="xmark" :size="13"/></button>
+          <button type="button" class="remote-home-launching-cancel" :title="ct('取消')" :aria-label="ct('取消')" @click="cancelLaunch"><f7-icon f7="xmark" :size="13"/></button>
         </div>
         <!-- An app's windows to choose from (its card's number, or More › Other windows). -->
         <RemoteWindows v-if="windowsOf" :name="windowsOfName" :icon="icons[windowsOf] || ''" :windows="windowsOfList" :current-id="current?.kind === 'window' ? current.id : null" @pick="(w) => { windowsOf = '';openWindow(w); }" @close="windowsOf = ''" :can-quit="mayQuit(windowsOfList[0])" @quit="() => { const w = windowsOfList[0];windowsOf = '';quitApp(w); }" @force-quit="() => { const w = windowsOfList[0];windowsOf = '';forceQuit(w); }"/>
@@ -290,7 +298,7 @@
           </div>
           <div class="remote-dots"><button v-for="(pg, i) in PAGES" :key="pg.id" type="button" :class="{on: i === pageNo}" :aria-label="ct(pg.name)" @click="goPage(i)"></button></div>
         </div>
-        <textarea ref="typing" class="remote-typing" :inputmode="isTouch && !keyboardOpen ? 'none' : 'text'" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="keyboard" @beforeinput="beforeInput" @input="typedAnyway" @compositionstart="compositionStart" @compositionend="compositionEnd" @keydown="keyDown" @keyup="keyUp" @paste="pasteFromHere" @blur="typingBlur"></textarea>
+        <textarea ref="typing" class="remote-typing" :disabled="fieldOff" :inputmode="isTouch && !keyboardOpen ? 'none' : 'text'" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="keyboard" @beforeinput="beforeInput" @input="typedAnyway" @compositionstart="compositionStart" @compositionend="compositionEnd" @keydown="keyDown" @keyup="keyUp" @paste="pasteFromHere" @blur="typingBlur"></textarea>
 
       </div>
     </Teleport>
@@ -488,7 +496,7 @@ const onHidden = async () => {
     await load();
     if (!r || gen !== connectGen || hg !== hideGen || gone || Date.now() - r.at > RESUME_WITHIN || streaming.value || document.visibilityState !== 'visible') return;
     const m = machines.value.find((x) => machineKey(x) === r.key);
-    if (m?.running) connect(m, false, { item: r.item, mode: r.mode, dropped: r.dropped, none: r.none, since: r.since }, false, true);
+    if (m?.running) connect(m, false, { item: r.item, mode: r.mode, dropped: r.dropped, none: r.none, since: r.since, lostItem: r.lostItem }, false, true);
   }
 };
 document.addEventListener('visibilitychange', onHidden);
@@ -610,8 +618,9 @@ function remake() {
   toast(ct('直連中斷，已經改走伺服器重新連線。'));
 }
 // "Try again" on a start never answered: connected again, on the same Mac, to the same choice.
-// On a picture the Mac turned to another by itself (takenOver): the one wanted is asked for again
-// on this connection, which still answers.
+// On a picture the Mac turned to another by itself, or a start whose error could not be told
+// from another's (takenOver): the one wanted is asked for again on this connection, which still
+// answers.
 function retryStart() {
   const here = takenOver;
   startStuck.value = false;takenOver = false;
@@ -633,12 +642,39 @@ function retryStart() {
 let pageWas = '', replacedHere = false;
 // Not a secret (it only keeps one page from taking another's place): any browser's random will do.
 const pageId = () => Array.from(typeof crypto !== 'undefined' && crypto.getRandomValues ? crypto.getRandomValues(new Uint8Array(12)) : Array.from({ length: 12 }, () => Math.floor(Math.random() * 256)), (b) => b.toString(16).padStart(2, '0')).join('');
+// A Mac that refused this page as busy: which one and what is said of it. Its own, not the
+// list's error (the list is read again every few seconds), and gone once a connect begins, to
+// that Mac or another: one Mac's is never left over another's.
+const busyMac = ref(null);
+const busyTile = computed(() => machines.value.find((x) => x.id === busyMac.value?.id) || null);
+// Seconds of a clean-up still going on the Mac from which it counts as stuck: one that works
+// ends within the 20 the Mac waits before it refuses.
+const BUSY_STUCK = 60;
 async function connect(m, retried = false, back = null, fresh = retried, again = false) {
-  if (!m.running || !supported) return;
+  if (!m?.running || !supported) return;
+  busyMac.value = null;
   const gen = ++connectGen, hg = hideGen;
   // A resume of another Mac, or of this one, waiting: this connect is the one that counts.
   resumeItem = null;resumeMode = null;
   machine = m.local ? 'local' : m.id;lastMachine = m;
+  // The Trash's window stays the Trash's only when this connection goes back to it, or to the
+  // desk it is still the Trash's on.
+  // To it (itself): put in front again by itself; or, on the desk, still offered by its hint
+  // (in the Mac's Dock, or no longer placed there), where the person's own press brings that
+  // very window.
+  // To the desk: with another window to put in front again or offered by its hint (another),
+  // or with nothing to put in front again (none: none was in front, or what was is given up
+  // on, gone or not back in time). None of these was a choice of another window: one put in
+  // front by hand had ended it there and then (osFocus), so what is still kept here was kept
+  // through a window the desk brought in front by itself. The window gone back to is not made
+  // the Trash's by this, and the Trash's is not brought out: it is only still known when the
+  // person takes it out.
+  const onDesk = back?.mode === 'os';
+  const bin = back?.item || (onDesk && (back.dropped === 'dock' || back.dropped === 'unplaced') ? back.lostItem : null);
+  const itself = bin?.kind === 'window' && bin.id === trashWindow && (!bin.bundle || bin.bundle === FINDER);
+  const another = onDesk && bin?.kind === 'window' && bin.id !== trashWindow;
+  const none = onDesk && !bin;
+  if (!(itself || another || none)) trashWindow = null;
   const alive = () => gen === connectGen && hg === hideGen && !gone && document.visibilityState !== 'hidden';
   const sent = () => gen === connectGen && !gone && document.visibilityState === 'visible';
   let pass, earned = false;
@@ -649,7 +685,13 @@ async function connect(m, retried = false, back = null, fresh = retried, again =
   // the code) and seen again since, nothing else chosen: their sign-in goes on to this Mac.
   if (!pass && earned && gen === connectGen && !gone && document.visibilityState === 'visible') { connect(m, retried, back, false, again);return; }
   if (!pass || !alive()) return;
-  resumeItem = back?.item || null;resumeMode = back?.mode || null;resumeSince = back?.since || Date.now();pickByHand = !!back?.dropped;lostHow = lostWhy(back?.dropped);resumeNone = !!back?.none;
+  // This connection begins with nothing chosen, asked or waited for by one before it. One that
+  // ends lets go of it all itself (endOps), but what is done after it has ended is of none: a
+  // dialog of it still up (an app that opened no window, one only the whole screen shows) has
+  // the whole screen chosen with no connection to take it, and the start set going then would
+  // be sent on this one, to this Mac, with the field to type by open on its home.
+  endOps();
+  resumeItem = back?.item || null;resumeMode = back?.mode || null;resumeSince = back?.since || Date.now();pickByHand = !!back?.dropped;lostHow = lostWhy(back?.dropped);lostItem = back?.lostItem || null;resumeNone = !!back?.none;
   streaming.value = true;listed.value = false;listAsked = 0;fitOnce.clear();macLocked.value = false;unlockOpen.value = false;unlockBusy.value = false;unlockError.value = '';hasPicture.value = false;notice.value = pickByHand ? ct('原本的視窗已經不在了，請從清單另選一個。') : '';permission.value = '';items.value = [];current.value = null;stats.rtt = 0;stats.direct = false;
   startApps(m);
   await nextTick();
@@ -670,7 +712,7 @@ async function connect(m, retried = false, back = null, fresh = retried, again =
       // The direct link gone: keys held down by it are let go (their key-up may have been lost).
       if (state === 'direct-lost') { for (const code of sentDown) link?.send({ t: 'key', code, down: false, mods: [] });sentDown.clear();held.clear();return; }
       if (state === 'open') { linkOpen = true;pageWas = me;return; }
-      if (state === 'refused') { endOps();link = null;streaming.value = false;sessionSet('castpane-remote-pass', null);if (!retried) connect(m, true, back, true, again);else error.value = ct('無法連線，請重新整理頁面後再試。');return; }
+      if (state === 'refused') { const still = backWaited(back);endOps();link = null;streaming.value = false;sessionSet('castpane-remote-pass', null);if (!retried) connect(m, true, still ? back : null, true, again);else error.value = ct('無法連線，請重新整理頁面後再試。');return; }
       // Closed from the other end: ended as leaving does, so nothing of it (a draft, keys held,
       // a paste or a window on its way) is carried over to the next Mac.
       if (state === 'closed' && streaming.value) disconnect();
@@ -682,6 +724,12 @@ async function connect(m, retried = false, back = null, fresh = retried, again =
     // Once: a second HEVC config (a key frame's) refused too asks nothing more.
     onCodecFailed: fromMine(() => { if (!useHevc) return;useHevc = false;showCurrent(); }),
     onFrame: fromMine(pictureDrawn),
+    // What is typed, pressed, pointed or scrolled at the picture shown goes only while it can
+    // take it (live): one whose start is not answered, one left for another being made its
+    // shape, one the Mac said is closed or gone would have the Mac give it to whatever it has
+    // in front. Asked by the link where things go out, so every way in (the field, the keys'
+    // row and panel, the pencil's card, a paste, the pointer) is held to it.
+    mayAct: () => live.value,
   });
   } catch (e) {
     // Could not open (the picture's canvas gone meanwhile): back to the list, to try again.
@@ -701,6 +749,10 @@ const tappedFieldNow = (msg) => (probeAnswer?.n === probeN && !!probeAnswer.edit
 // stale: sent the server's way before the direct link carried anything (remoteStream): older than
 // what the direct link already said.
 function onMessage(msg, stale = false) {
+  // The Mac says a picture stopped: what was typed at it and still waits for the direct link is
+  // not sent (what the page asked meanwhile waits there too: this stop is not its answer). By
+  // whichever way it is said.
+  if (msg.t === 'stopped') link?.dropHeld?.();
   if (msg.t === 'status') {
     macWindows.value = msg.windows === true;
     macRaise.value = msg.raise === true;
@@ -723,6 +775,8 @@ function onMessage(msg, stale = false) {
     else { unlockError.value = msg.busy ? ct('試太快了，請等幾秒再試') : ct('沒有解鎖：密碼可能不對，請再試一次');nextTick(() => unlockField.value?.focus()); }
   } else if (msg.t === 'list') {
     items.value = msg.items || [];listed.value = true;listAsked = 0;if (listAgain) list();
+    // A start in doubt whose picture is not in the list: gone.
+    if (startsOut[0]?.doubt && !items.value.some((x) => sameTarget(x, startsOut[0]))) doubtSettled(startsOut[0]);
     // An app with a window that the Dock does not show as running (started from All apps, or
     // on the Mac): the Dock asked again, as the Mac's shows it there now.
     if (macWindows.value && Date.now() - dockAskedAt > 3000) {
@@ -752,6 +806,14 @@ function onMessage(msg, stale = false) {
     // On the desk only the window in front now: a started of one before (late by the other way)
     // changes nothing.
     if (appMode.value === 'os' && osLive.value && (msg.kind !== 'window' || msg.id !== osLive.value.id)) return;
+    // Said gone on this connection (a list without it while its start was in doubt, or a start's
+    // own error) and now started all the same, as what is wanted: it is there. What was noted is
+    // taken back with the notice, so a connection made again goes back to it. Only this does it:
+    // not a list that has it again, nor a started that is not shown (another picture's, one of a
+    // start since overtaken, a number of no start on its way).
+    if (sameTarget(msg, goneTarget)) goneTarget = null;
+    if (sameTarget(msg, dead.value)) dead.value = null;
+    started.value = { kind: msg.kind, id: msg.id };
     // Its picture from now on (one asked for at once, with its config; a Mac from before: its
     // config, come before its started, taken now).
     const configKept = link?.pictureStarted?.();
@@ -813,36 +875,67 @@ function onMessage(msg, stale = false) {
   } else if (msg.t === 'error' && appMode.value === 'os' && msg.message === 'gone') {
     // Said, and the list asked for: the desk lets go of a window the list no longer has, and its
     // next window comes in front. Kept until then: a started of it, still coming, shows it.
-    hasPicture.value = false;notice.value = ct('這個視窗已經關閉');list();
+    hasPicture.value = false;notice.value = ct('這個視窗已經關閉');list();goneShown(msg);
   } else if (msg.t === 'error' && msg.where === 'hello' && msg.message === 'busy') {
     // The Mac is still putting things back after the viewer before (its windows, its keys, its
     // lock) and did not take this one: said on the list of Macs, where the connection closing
-    // next leaves the page, to be tried again by hand.
-    error.value = ct('這台 Mac 還在結束上一次的連線，請稍等一下再連一次。');
+    // next leaves the page, to be tried again by hand (never by itself). A Mac that says how
+    // long that has gone on: past a minute it is stuck, not slow, and what to do at that Mac
+    // is said, by its name.
+    const secs = Number.isInteger(msg.for) && msg.for >= 0 ? msg.for : 0, m = lastMachine;
+    busyMac.value = { id: m?.id, text: secs >= BUSY_STUCK
+      ? ct('「{name}」上一次連線的收尾卡住了（已經 {n} 分鐘）。請到那台 Mac 上結束 Castpane 再打開，然後按「重試」；連得上就表示已經恢復。').replace('{name}', () => m?.name || 'Mac').replace('{n}', () => String(Math.max(1, Math.round(secs / 60))))
+      : ct('這台 Mac 還在結束上一次的連線，請稍等一下再連一次。') };
   } else if (msg.t === 'error') {
     notice.value = msg.message === 'not-running' ? ct('Castpane 沒有在執行') : msg.where === 'host' ? ct('Castpane 沒有回應，請稍後再試') : msg.message === 'gone' ? ct('這個視窗已經關閉') : msg.message;
     if (msg.where === 'list') listAsked = 0;
     if (msg.where === 'start') list();
+    goneShown(msg);
+    // The window shown said gone by a start of it that failed (closed as it was started again),
+    // while a window the person asked for is waited for: left at once, as one told closed is,
+    // and that wait goes on.
+    if (msg.where === 'start' && msg.message === 'gone' && appMode.value === 'app' && sameTarget(wanted, current.value) && askedNow()) leaveIfShown(current.value, true);
   } else if (msg.t === 'stopped' && (startsOut.length || nextStart || !wanted)) {
     // The picture before stopped, another being started (or none wanted): not one shown now.
+    // Nothing is typed at it either: the one being started takes that once it has.
+    started.value = null;
   } else if (msg.t === 'stopped' && appMode.value === 'os') {
     // On CastpaneOS's desk a window closed or put in the Dock only stops its own picture.
     current.value = null;hasPicture.value = false;osLive.value = null;list();
+  } else if (msg.t === 'stopped' && !sameTarget(wanted, current.value)) {
+    // Another window chosen since, still being made its shape (its start not sent yet): the stop
+    // is of the picture before, which shows no more. Nothing is followed from it and nothing is
+    // left for it: what was chosen stays chosen, and is shown when it has its shape. (Nothing
+    // is typed at the picture that stopped meanwhile: it is not the one chosen.)
   } else if (msg.t === 'stopped') {
     // An app that opens with a window of its own first (Discord's updater) closes it for its
     // main one: the page follows the app to that window.
     // One closed (its last tab, say) goes back home when its app opens no other soon.
     const w = currentWindow.value || (msg.closed && current.value?.kind === 'window' ? current.value : null);
     const stopped = () => { notice.value = ct('畫面已停止：') + (msg.reason || ''); };
+    // Not while a window the person asked for since this one was chosen is waited for (the
+    // Trash's, a Dock folder's, an app's: that request stands, and nothing else is looked for
+    // in its place), nor from the window opened as the Trash's (trashOnly).
+    const asked = askedNow();
+    const follow = appMode.value === 'app' && !!w?.bundle && !asked && !trashOnly(w);
     if (msg.closed && w) {
       // Said for a moment, then gone by itself (the wait for another window, then a few
       // seconds on the home, however the home is reached).
       const said = ct('這個視窗已經關閉');
       notice.value = said;
+      // Nothing is typed or pressed at it from now on, while its last picture still shows (the
+      // three seconds its app's next window is looked for) as after it.
+      dead.value = { kind: 'window', id: w.id };
       setTimeout(() => { if (notice.value === said) notice.value = ''; }, 7000);
-      if (appMode.value === 'app' && w.bundle) waitForWindow(w.bundle, w.id, () => leaveIfShown(w), '', 3);
-      else leaveIfShown(w);
-    } else if (appMode.value === 'app' && w?.bundle) { notice.value = ct('正在打開…');waitForWindow(w.bundle, w.id, stopped); }
+      // Its app's next window looked for, three seconds: the closed one is left however that
+      // wait ends without one (launchGone).
+      if (follow) { waitForWindow(w.bundle, w.id, () => leaveIfShown(w), '', 3);launchGone = w; }
+      // The closed one is left at once: nothing of it stays to be pointed or typed at. The
+      // wait under way (the Trash's window, say) goes on from the home, or from the desk.
+      else leaveIfShown(w, asked);
+    } else if (launchGone && launchGone.id === current.value?.id) {
+      // Told closed already, its app's next window being looked for: that goes on as it is.
+    } else if (follow) { notice.value = ct('正在打開…');waitForWindow(w.bundle, w.id, stopped); }
     else stopped();
   } else if (msg.t === 'closed' && msg.reason === 'replaced') {
     // Not made again by itself after this (the direct link closing next, say).
@@ -941,18 +1034,41 @@ let startsOut = [], nextStart = null, wanted = null, startTimer = 0, startsLate 
 // macStarts: the Mac numbers starts, learned on the way in use as macNumbered is. startNo: the
 // last number given (never one again on this page, so an answer of a connection before is nobody's).
 let macStarts = false, startNo = 0;
+// Answers that do not say whose they are (a Mac from before, or a way that drops the numbers): a
+// started that took off a start of the picture already shown may have been the Mac's own start
+// again of that picture (it starts only what it shows again), and that start's own answer is
+// then still to come, for about as long as a start takes (START_SPAN). owed: that start's
+// picture, and until when. An error come by then while another
+// picture's start is the oldest on its way may be either's: it is charged to neither (that
+// start is in doubt, startTaken), and what tells is waited for: its own started, a second error,
+// the Mac's list without its picture (gone, doubtSettled), or its time (START_LATE), past which
+// it is said that a switch failed and whose could not be told, with "Try again" on this
+// connection. The picture chosen is never said to be closed on an error that may be another's.
+const START_SPAN = 15000;
+let owed = null;
 const startStuck = ref(false);
-// takenOver: startStuck said for a picture the Mac turned to another by itself (startedOther),
-// not for a start never answered: "Try again" asks on this connection (retryStart).
+// takenOver: startStuck said for a picture the Mac turned to another by itself (startedOther), or
+// for a start whose error could not be told from another's, not for a start never answered:
+// "Try again" asks on this connection (retryStart).
 let takenOver = false;
 const unstick = () => { if (startStuck.value) { startStuck.value = false;notice.value = ''; } takenOver = false; };
 const sameTarget = (a, b) => !!a && !!b && a.kind === b.kind && a.id === b.id;
 function sendStart(msg) {
-  const entry = { kind: msg.kind, id: msg.id, n: macStarts ? ++startNo : 0 };
+  // again: a start of the picture shown now (a setting changed, picked again), the only kind the
+  // Mac's own start again of that picture can be taken for.
+  const entry = { kind: msg.kind, id: msg.id, n: macStarts ? ++startNo : 0, again: sameTarget(msg, current.value) };
   startsOut.push(entry);clearTimeout(startTimer);startsLate = false;
   unstick();
   startTimer = setTimeout(() => {
+    // In doubt to the end: the error that could not be told apart is taken as its answer (nothing
+    // else came), and nothing more is awaited for it.
+    const unsure = !!entry.doubt;
+    startsOut = startsOut.filter((x) => !x.doubt);
     if (nextStart) { const m = nextStart;nextStart = null;sendStart(m);return; }
+    if (unsure) {
+      if (sameTarget(entry, wanted)) { takenOver = true;startStuck.value = true;notice.value = ct('Mac 回報有一次切換失敗，但分不出是不是這個畫面。按「重試」再開一次。'); }
+      return;
+    }
     startsLate = true;
     // The one wanted now still unanswered: said, rather than "switching" for ever.
     if (startsOut.at(-1) === entry && sameTarget(entry, wanted)) { startStuck.value = true;notice.value = ct('Mac 還沒回應這次切換。可以再等一下，或按「重試」重新連線。'); }
@@ -986,16 +1102,45 @@ function startTaken(msg, failed) {
     return startAnswer();
   }
   if (msg.own === true) return { e: null, last: false };
-  if (startsOut[0]?.n) macStarts = false;
-  if (!failed && startsOut.length && !sameTarget(startsOut[0], msg)) return { e: null, last: false };
+  let head = startsOut[0];
+  if (head?.n) macStarts = false;
+  if (!failed) {
+    // The oldest in doubt and this the picture of the next on its way: answers come in their
+    // order, so the error was the oldest's, and this is the next one's.
+    if (head?.doubt && !sameTarget(head, msg) && sameTarget(startsOut[1], msg)) { startsOut.shift();head = startsOut[0]; }
+    if (head && !sameTarget(head, msg)) return { e: null, last: false };
+    // Taken as the oldest's. Of the picture already shown, it may have been the Mac's own start
+    // again of it, and that start's answer is then still to come (owed).
+    if (head) owed = head.again ? { kind: head.kind, id: head.id, until: Date.now() + START_SPAN } : null;
+    return startAnswer();
+  }
+  // An error while the answer of a start of another picture may still be owed: that one's, or
+  // the oldest's on its way. Neither is charged ({ doubt }); a second one is the oldest's.
+  if (head && !head.doubt && owed && Date.now() < owed.until && !sameTarget(owed, head)) {
+    head.doubt = true;owed = null;
+    return { e: null, last: false, doubt: true };
+  }
+  if (head) owed = null;
   return startAnswer();
+}
+// The start in doubt (`e`) whose picture the Mac's list no longer has: gone, as its own error
+// would have said. Taken off as an answered one is; said when it is still what is wanted.
+function doubtSettled(e) {
+  const i = startsOut.indexOf(e);
+  if (i < 0) return;
+  startsOut.splice(0, i);
+  const a = startAnswer();
+  if (!(a.last && sameTarget(e, wanted))) return;
+  dead.value = goneTarget = { kind: e.kind, id: e.id };
+  if (appMode.value === 'os') hasPicture.value = false;
+  notice.value = ct('這個視窗已經關閉');
 }
 // A started: true when it is to be shown (the last start's answer, of what is wanted now; or,
 // nothing on its way, the Mac's own start again of what is wanted).
 function startAnswered(msg) {
   const a = startTaken(msg, false);
   if (!a) return false;
-  if (a.e) return a.last && sameTarget(msg, wanted);
+  if (a.e) return a.last && !a.e.left && sameTarget(msg, wanted);
   if (!startsOut.length && sameTarget(msg, wanted)) { unstick();return true; }
   startedOther(msg);
   return false;
@@ -1007,6 +1152,8 @@ function startAnswered(msg) {
 function startFailed(msg) {
   const a = startTaken(msg, true);
   if (!a) return { said: false, mine: false };
+  // Whose it is cannot be told: nothing is said, and the list is asked for (doubtSettled).
+  if (a.doubt) { list();return { said: false, mine: false }; }
   if (a.e) { const now = a.last && sameTarget(a.e, wanted);return { said: now, mine: now }; }
   return { said: !startsOut.length && !!wanted, mine: false };
 }
@@ -1018,6 +1165,8 @@ function startFailed(msg) {
 let reaskedAt = -Infinity;
 function startedOther(msg) {
   if (!wanted || sameTarget(msg, wanted)) return;
+  // The Mac's picture is another now: nothing is typed at the one chosen until it is started again.
+  started.value = null;
   if (!link?.waiting) { link?.newPicture?.(macWindows.value);hasPicture.value = false; }
   if (startsOut.length || nextStart || sameTarget(wanted, goneTarget)) return;
   if (Date.now() - reaskedAt < 30000) {
@@ -1031,6 +1180,9 @@ function startedOther(msg) {
 // before is drawn from now on, however late it comes, until this one's started (newPicture).
 function choose(t) {
   const other = !sameTarget(t, current.value);
+  // Turned away from what was wanted: a start of it still on its way is answered for a picture
+  // the page has stopped or will stop, not for the same window if it is chosen again.
+  if (!sameTarget(t, wanted)) for (const e of startsOut) e.left = true;
   wanted = t ? { kind: t.kind, id: t.id } : null;
   // A start waiting for its turn of something chosen before: not sent at all now (44 chosen while
   // 43 waited behind 42: 43 is not started between them).
@@ -1046,6 +1198,9 @@ function show(w) {
   // by what it is (its kind and id only), the choice keeps what else was known of it (its app).
   if (!(sameTarget(chosenRef.value, w) && !w.bundle)) chosenRef.value = chosenOf(w);
   const same = current.value?.kind === w.kind && current.value?.id === w.id;
+  // Another picture than the one shown (or none was): what the Mac answered before is not this
+  // one's answer, even of the same window (left and opened again, its window may be gone).
+  if (!same) started.value = null;
   hasPicture.value = hasPicture.value && same;
   if (!same) zoomNative.value = false;
   choose(w);
@@ -1084,18 +1239,37 @@ function saveShot() {
     const s = document.createElement('canvas');s.width = 320;s.height = Math.round(320 * c.height / c.width);s.getContext('2d').drawImage(c, 0, 0, s.width, s.height);shots[machine] = s.toDataURL('image/jpeg', 0.6);s.width = s.height = 0;localSet(shotKey(machine), shots[machine]);
   } catch {}
 }
+// What is asked about the Mac connected now (quit this app, go to its whole screen, which window
+// is the Trash's) is asked of that connection and goes with it: closed when it ends, whether up
+// or still waiting its turn behind another, and a button of it pressed all the same does
+// nothing. Left up, it would act on what is connected when it is pressed at last:
+// another Mac (its app of that name quit), or this one again, where going to the whole screen
+// from a dialog of before has the Trash's window forgotten as the Trash's, and another Finder
+// window taken in its place when it closes.
+let opDialogs = new Set();
+function opDialog(params) {
+  const mine = opDialogs;
+  const d = f7.dialog.create({ ...params, on: { closed: () => mine.delete(d) }, buttons: params.buttons.map((b) => (b.onClick ? { ...b, onClick: () => { if (mine === opDialogs && link) b.onClick(); } } : b)) });
+  mine.add(d);d.open();
+}
 // What one connection has on its way (a paste, a window being opened or made its shape, their
 // timers) ends with it: none of it reaches the next one, on this Mac or another.
 function endOps() {
   pick++;chosenRef.value = null;linkOpen = false;
+  // Its dialogs too, at once (none left to be pressed while it fades), and the menu of an app in
+  // its Dock (a new window, quit: of that Mac's app).
+  const asked = opDialogs;opDialogs = new Set();for (const d of asked) d.close?.(false);dockMenu.value = null;
   clipPending?.settle('closed');clipOut = [];clipDialog?.close?.();clipDialog = null;
   macNumbered = false;macWideShots = false;numbersSeen = false;macStarts = false;
   endGesture();composing = null;macCopied = false;macPasted = 0;
   // What was typed or held for this connection: none of it reaches the next (a key let go on
   // another Mac, a draft sent there).
   held.clear();sentDown.clear();compose.value = false;composeText.value = '';
+  // The fingers on its picture too: one whose lift never came (the picture taken away under it)
+  // is not counted on the next connection, where it would make every touch a second finger.
+  touches.clear();gesture = null;clearTimeout(longTimer);
   fitWait?.cancel();fitOut = [];fitUnsure.clear();
-  clearTimeout(startTimer);startsOut = [];startsLate = false;nextStart = null;wanted = null;startStuck.value = false;takenOver = false;goneTarget = null;pictureWatch = null;
+  clearTimeout(startTimer);startsOut = [];startsLate = false;nextStart = null;wanted = null;startStuck.value = false;takenOver = false;goneTarget = null;dead.value = null;owed = null;pictureWatch = null;
   clearTimeout(fitTimer);clearTimeout(noPicture);clearTimeout(osFitTimer);
   stopLaunch();
 }
@@ -1360,14 +1534,15 @@ function ringDown(e) {
   const now = performance.now(), h = handle.value;
   const second = !!ringTapped && now - ringTapped.t < 350 && Math.hypot(e.clientX - ringTapped.x, e.clientY - ringTapped.y) < 40;
   ringTapped = null;
-  ringPress = { x: e.clientX, y: e.clientY, t: now, moved: 0, second, rx: h?.rx ?? 0, ry: h?.ry ?? 0, ux: h?.rx ?? 0, uy: h?.ry ?? 0, ox: h ? h.cx - h.rx : 0, oy: h ? h.cy - h.ry : 0, from: { ...cursor } };
+  ringPress = { x: e.clientX, y: e.clientY, t: now, moved: 0, second, rx: h?.rx ?? 0, ry: h?.ry ?? 0, ux: h?.rx ?? 0, uy: h?.ry ?? 0, ox: h ? h.cx - h.rx : 0, oy: h ? h.cy - h.ry : 0, from: { ...cursor }, off: !live.value };
   ring.active = true;
   probeAnswer = null;link.send({ t: 'probe', x: cursor.x, y: cursor.y, n: ++probeN });
   clearTimeout(longTimer);
-  if (!second) longTimer = setTimeout(() => { if (ringPress && ringPress.moved < 8 && !ringPress.done) { ringPress.done = true;ring.holding = true;click(cursor, 1);setTimeout(() => { ring.holding = false; }, 250); } }, 450);
+  if (!second) longTimer = setTimeout(() => { if (ringPress && ringPress.moved < 8 && !ringPress.done && !ringPress.off) { ringPress.done = true;ring.holding = true;click(cursor, 1);setTimeout(() => { ring.holding = false; }, 250); } }, 450);
 }
 function ringMove(e) {
-  if (!ringPress) return;
+  // Pressed with no picture to take it (off): nothing of it until lifted, as a finger's (down).
+  if (!ringPress || ringPress.off) return;
   const dx = e.clientX - ringPress.x, dy = e.clientY - ringPress.y;ringPress.x = e.clientX;ringPress.y = e.clientY;
   ringPress.moved += Math.abs(dx) + Math.abs(dy);
   const at = areaPoint(cursor);if (!at) return;
@@ -1394,7 +1569,7 @@ function ringUp() {
   clearTimeout(longTimer);
   const press = ringPress;ringPress = null;ring.active = false;
   if (ring.dragging) { ring.dragging = false;ring.holding = false;flushMove();link?.send({ t: 'button', b: 0, down: false, x: cursor.x, y: cursor.y });return; }
-  if (press.done) return;
+  if (press.done || press.off) return;
   // A second press let go where it was, however long held: the second click.
   if (press.moved < 8 && (press.second || performance.now() - press.t < 450)) {
     ringTapped = { t: performance.now(), x: press.x, y: press.y };
@@ -1430,10 +1605,13 @@ function down(e) {
     // is here, and the keyboard can open in the tap itself (iOS allows no other time).
     probeAnswer = null;
     if (isTouch && mode.value !== 'pointer') { const at = mode.value === 'trackpad' ? cursor : p;link.send({ t: 'probe', x: at.x, y: at.y, n: ++probeN }); }
-    gesture = { kind: 'tap', moved: 0 };
+    // off: put down with no picture to take it (one still being opened, a screen not started).
+    // It clicks, scrolls and moves nothing until lifted, though the picture has started by
+    // then: where it pressed was no place of that picture.
+    gesture = { kind: 'tap', moved: 0, off: !live.value };
     clearTimeout(longTimer);
-    if (mode.value === 'direct') longTimer = setTimeout(() => { if (gesture?.kind === 'tap' && gesture.moved < 10) { click(p, 1);gesture = { kind: 'done' }; } }, 550);
-  } else if (touches.size === 2) { gesture = { kind: 'two', moved: 0, t: performance.now() };clearTimeout(longTimer); }
+    if (mode.value === 'direct') longTimer = setTimeout(() => { if (gesture?.kind === 'tap' && gesture.moved < 10) { if (!gesture.off) click(p, 1);gesture = { kind: 'done', off: gesture.off }; } }, 550);
+  } else if (touches.size === 2) { gesture = { kind: 'two', moved: 0, t: performance.now(), off: gesture?.off || !live.value };clearTimeout(longTimer); }
 }
 function move(e) {
   if (edge?.id === e.pointerId) return;
@@ -1446,7 +1624,7 @@ function move(e) {
   }
   const t = touches.get(e.pointerId);if (!t) return;
   const dx = e.clientX - t.x, dy = e.clientY - t.y;t.x = e.clientX;t.y = e.clientY;
-  if (!gesture) return;
+  if (!gesture || gesture.off) return;
   gesture.moved += Math.abs(dx) + Math.abs(dy);
   const scale = pixelScale();
   if (touches.size >= 2) {
@@ -1502,6 +1680,7 @@ function up(e) {
   if (e.pointerType === 'mouse') { const p = toPicture(canvas.value, e.clientX, e.clientY);link.send({ t: 'button', b: e.button === 2 ? 1 : e.button === 1 ? 2 : 0, down: false, x: p.x, y: p.y });return; }
   const t = touches.get(e.pointerId);touches.delete(e.pointerId);clearTimeout(longTimer);
   if (!t || !gesture) return;
+  if (gesture.off) { if (touches.size === 0) gesture = null;return; }
   const quick = performance.now() - t.t < 350;
   if (gesture.kind === 'two' && quick && touches.size === 0) { click(mode.value !== 'direct' ? cursor : toPicture(canvas.value, t.sx, t.sy), 1);gesture = null;return; }
   if (gesture.kind === 'tap' && quick && gesture.moved < 10 && touches.size === 0) {
@@ -1580,6 +1759,7 @@ function askKeyboard() {
 }
 function toggleKeyboard() {
   keyHint.value = false;autoOpened = false;
+  if (!keyboardOpen.value && fieldOff.value) return;
   if (keyboardOpen.value) { keyboardOpen.value = false;if (isTouch) typing.value?.blur();return; }
   keyboardOpen.value = true;
   askKeyboard();
@@ -1652,7 +1832,7 @@ function typedAnyway(e) {
 // The panel takes the phone keyboard's place; closing it brings the keyboard back.
 function togglePanel() {
   compose.value = false;
-  if (panel.value) { panel.value = false;keyboardOpen.value = true;typing.value?.focus({ preventScroll: true });return; }
+  if (panel.value) { panel.value = false;if (!fieldOff.value) { keyboardOpen.value = true;typing.value?.focus({ preventScroll: true }); } return; }
   panel.value = true;typing.value?.blur();composeField.value?.blur();
   nextTick(() => goPage(pageNo.value, false));
 }
@@ -1667,7 +1847,7 @@ function press(k) {
 function toggleCompose() {
   panel.value = false;
   // Closing the field goes back to the keyboard, not away from it.
-  if (compose.value) { compose.value = false;keyboardOpen.value = true;typing.value?.focus({ preventScroll: true });return; }
+  if (compose.value) { compose.value = false;if (!fieldOff.value) { keyboardOpen.value = true;typing.value?.focus({ preventScroll: true }); } return; }
   compose.value = true;
   nextTick(() => composeField.value?.focus({ preventScroll: true }));
 }
@@ -1678,6 +1858,8 @@ async function sendCompose() {
   // focus inside the user's gesture, so the one after the sending (past an await) left the
   // keyboard down whenever the tap on the send button had taken the focus away.
   composeField.value?.focus({ preventScroll: true });
+  // Nothing to take it: nothing of it is sent, and what is written stays in the card.
+  if (!live.value) return;
   const s = composeText.value, l = link, job = pasteJob(l, false);
   if (!s) { tap('Enter');composeField.value?.focus({ preventScroll: true });return; }
   // Several lines go through the Mac's clipboard and ⌘V, as a paste: typed, each line break
@@ -1713,7 +1895,7 @@ let pick = 0;
 // being made its shape (or started) is what the menu's settings and a resize act on.
 const chosenRef = shallowRef(null);
 const chosenOf = (t) => (t ? { kind: t.kind, id: t.id, ...(t.bundle ? { bundle: t.bundle } : {}), ...(t.app ? { app: t.app } : {}), ...(t.title ? { title: t.title } : {}) } : null);
-const newPick = (target = null) => { chosenRef.value = chosenOf(target);resumeItem = null;goneTarget = null;pickByHand = false;return { n: ++pick, link }; };
+const newPick = (target = null) => { chosenRef.value = chosenOf(target);resumeItem = null;goneTarget = null;pickByHand = false;if (!(target?.kind === 'window' && target.id === trashWindow && (!target.bundle || target.bundle === FINDER))) trashWindow = null;return { n: ++pick, link }; };
 // What the Mac said is gone (its start's answer): not gone back to by a connection made again.
 let goneTarget = null;
 // What a connection made again goes back to, and whether there was one the Mac said is gone (then
@@ -1722,11 +1904,24 @@ let goneTarget = null;
 // given up on stays given up on (picked by hand): connecting again, by a hide or the direct link,
 // never turns it into a first opening (the whole screen, the top window of the desk).
 const backOf = () => {
-  if (appMode.value === 'os' && deskBack.value) { const b = deskBack.value;return b.none ? { item: null, mode: 'os', dropped: b.lost || false, none: true } : { item: { ...b.item }, mode: 'os', since: b.since }; }
+  if (appMode.value === 'os' && deskBack.value) { const b = deskBack.value;return b.none ? { item: null, mode: 'os', dropped: b.lost || false, none: true, lostItem: b.lost && b.item ? { ...b.item } : null } : { item: { ...b.item }, mode: 'os', since: b.since }; }
   if (resumeItem) return { item: { ...resumeItem }, mode: appMode.value, since: resumeSince };
   if (pickByHand) return { item: null, mode: appMode.value, dropped: true };
   const item = resumeTarget();
   return { item, mode: appMode.value, dropped: !item && !!(chosenRef.value || current.value), none: appMode.value === 'os' && !item };
+};
+// What a connection was going back to, still waited for when it is refused before it opens: the
+// one made in its place goes back to it only then. On the desk, the desk as that connection
+// left it (its window still looked for, or its hint); off it, where that connection put the
+// page (the home, or the whole screen) with the window or screen still to come. The home, the
+// whole screen, the desk or a window chosen by hand meanwhile is the latest choice: nothing of
+// before is gone back to over it (a window put back so would no longer be known as the
+// Trash's, the choice having let go of that).
+const backWaited = (back) => {
+  if (!back) return false;
+  if (appMode.value === 'os') return back.mode === 'os' && !!deskBack.value;
+  if (appMode.value !== (back.mode === 'desktop' ? 'desktop' : 'home')) return false;
+  return back.item ? !!resumeItem : back.dropped ? pickByHand : back.mode !== 'os';
 };
 // What a connection made again goes back to (the direct link gone, its setting changed, the page
 // seen again): the latest choice, with its app (a window still being made its shape or started
@@ -1747,6 +1942,9 @@ let resumeSince = 0, pickByHand = false, resumeNone = false;
 // but in the Mac's Dock), 'unplaced' (back, but no longer placed on the desk), else true.
 let lostHow = true;
 const lostWhy = (v) => (v === 'dock' || v === 'unplaced' ? v : true);
+// The window given up on so (its kind, id and app), kept with lostHow: the desk's hint offers
+// that very window, by what it is, never another of its app's.
+let lostItem = null;
 // CastpaneOS's desk gone back to: the window that was in front ({ item, since }: that one only,
 // its app the same, within RESUME_WAIT), or none ({ none }: nothing in front, or given up on:
 // lost, with how). Null when the desk is opened by hand: its top window comes in front as usual.
@@ -1760,7 +1958,7 @@ const deskBackFor = computed(() => {
 // Mac's Dock, or no longer placed on the desk, where it is not brought out or placed by itself):
 // chosen by hand from now on.
 function deskLost(how) {
-  deskBack.value = { none: true, lost: lostWhy(how) };
+  deskBack.value = { none: true, lost: lostWhy(how), item: deskBack.value?.item || null };
 }
 // Said on the desk itself, which has no picture's area to say it in while no window is in front:
 // that the window gone back to is being looked for (another may be picked meanwhile), and, given
@@ -1770,10 +1968,22 @@ const deskHint = computed(() => {
   const b = deskBack.value;
   if (appMode.value !== 'os' || !b) return '';
   if (!b.none) return ct('正在找原本的視窗…也可以直接點其他視窗。');
-  if (b.lost === 'dock') return ct('原本的視窗縮到 Dock 裡了。點 Dock 裡它的縮圖可以拿出來，或直接點其他視窗。');
-  if (b.lost === 'unplaced') return ct('原本的視窗不在桌面上了。點 Dock 裡它的 App 可以放回來，或直接點其他視窗。');
+  // In the Mac's Dock, or not placed on the desk, and still in the Mac's list: said with a
+  // button that brings that very window (deskHintWin). Its app may have other windows, and its
+  // Dock icon brings whichever comes first, so that is not what is named. No longer listed: gone.
+  if (b.lost === 'dock' && deskHintWin.value) return ct('原本的視窗縮到 Dock 裡了。點 Dock 裡它的縮圖可以拿出來，或直接點其他視窗。');
+  if (b.lost === 'unplaced' && deskHintWin.value) return ct('原本的視窗不在桌面上了。可以按「放回桌面」，或直接點其他視窗。');
   return b.lost ? ct('原本的視窗已經不在了。請點其他視窗，或從 Dock 打開 App。') : '';
 });
+// The window the hint is about, as the Mac lists it now: that one by its id and its app, in the
+// Mac's Dock or not placed on the desk. The hint's button puts it on the desk, in front (a
+// choice by hand, as a click on a window is); none once the list no longer has it.
+const deskHintWin = computed(() => {
+  const b = deskBack.value;
+  if (appMode.value !== 'os' || !b?.none || !b.item || (b.lost !== 'dock' && b.lost !== 'unplaced')) return null;
+  return orderedWindows.value.find((w) => sameItem(w, b.item)) || null;
+});
+const deskHintGo = computed(() => (deskBack.value?.lost === 'dock' ? ct('拿出來') : ct('放回桌面')));
 const stillPicked = (p) => !!p && p.n === pick && !!link && p.link === link;
 // The window chosen last, if it is a window the Mac lists; else the one shown. The menu shows it
 // and its settings change it, one and the same app.
@@ -1834,18 +2044,28 @@ function startApps(m) {
   rereadAccount(); // the key row as another device may have set it
   machineName.value = m.name || '';machineId.value = m.id || '';
   closeWindowViews();macWindows.value = false;macRaise.value = false;quitWatch = null;dockAskedFor = new Set();inPlace = new Set();dockInPlace = false;
+  // Nothing is open to type, press or paste by when a connection begins (the keys' row, the
+  // panel of keys, the clipboard's buttons, the pencil's card and its draft), nor the bar's menu
+  // or settings. One refused before it opened is tried again by itself and begins on the home:
+  // what was opened on the whole screen meanwhile is not left there, where nothing is chosen for
+  // it to go to. (The home is come to by this and by goHome only, which shuts them too.)
+  keyboardOpen.value = false;panel.value = false;clipOpen.value = false;compose.value = false;composeText.value = '';menuOpen.value = false;settingsOpen.value = false;
   // Back after a while away: as it was (the whole screen, the home or an app's window).
   // CastpaneOS's desk too: back on it, its top window live again.
   const backToOs = resumeMode === 'os' && osAvailable.value;
   appMode.value = resumeMode !== 'desktop' ? 'home' : 'desktop';resumeMode = null;
   if (backToOs) {
-    const b = resumeItem ? { item: resumeItem, since: resumeSince } : resumeNone || pickByHand ? { none: true, lost: pickByHand && lostHow } : null;
+    const b = resumeItem ? { item: resumeItem, since: resumeSince } : resumeNone || pickByHand ? { none: true, lost: pickByHand && lostHow, item: pickByHand ? lostItem : null } : null;
     resumeItem = null;
     // Given up on: said on the desk (deskHint), not in the picture's area, which is out of sight
     // with no window in front.
-    nextTick(() => { goOs();deskBack.value = b;if (b?.lost) notice.value = ''; });
+    // The Trash's window stays the Trash's (connect has kept it only for this desk): put in front
+    // again, offered by the hint, or none in front as before. Going to the desk lets go of what
+    // was chosen (as it does by hand), and with it of which window was opened as the Trash's;
+    // left forgotten, another Finder window would be taken in its place when it closes.
+    nextTick(() => { const bin = trashWindow;goOs();if (bin !== null) trashWindow = bin;deskBack.value = b;if (b?.lost) notice.value = ''; });
   }
-  apps.value = [];launching.value = '';switcherOpen.value = false;iconsAsked = new Set();iconsAll = false;
+  apps.value = [];launching.value = '';launchTitle = '';switcherOpen.value = false;iconsAsked = new Set();iconsAll = false;
   for (const k of Object.keys(icons)) delete icons[k];
   for (const k of Object.keys(snaps)) delete snaps[k];
   for (const k of Object.keys(bigThumbs)) delete bigThumbs[k];
@@ -1872,7 +2092,7 @@ function appsMessage(msg) {
     askIcons();
   } else if (msg.t === 'launched') {
     const here = !msg.newWindow && inPlace.delete(msg.bundle);
-    if (!msg.ok && (here || launching.value === msg.bundle)) { if (launching.value === msg.bundle) stopLaunch();toast(msg.newWindow ? ct('這個 App 沒有「新增視窗」') : ct('這個 App 打不開')); }
+    if (!msg.ok && (here || launching.value === msg.bundle)) { if (launching.value === msg.bundle) cancelLaunch();toast(msg.newWindow ? ct('這個 App 沒有「新增視窗」') : ct('這個 App 打不開')); }
   } else if (msg.t === 'fitted') {
     const n = Number.isInteger(msg.n) && msg.n > 0 ? msg.n : 0;
     // Without a number, for a window whose answers could not be told apart (fitsUnsure): one more
@@ -1911,19 +2131,19 @@ function appsMessage(msg) {
     // does not say which: the last one asked for.
     const asked = msg.trash ? ct('垃圾桶') : msg.name || dockAsked || fileOpening;
     if (msg.asking) {
-      stopLaunch();fileOpening = '';dockInPlace = false;
+      cancelLaunch();fileOpening = '';dockInPlace = false;
       // Already on the whole screen, the question is in the picture: nowhere else to send them.
       const there = appMode.value === 'desktop';
-      f7.dialog.create({
+      opDialog({
         title: ct('Mac 上可能正在詢問權限'),
         text: (there ? ct('「{name}」還沒打開：macOS 可能正在問 Castpane 能不能打開它。看看畫面上或 Mac 上的詢問，按「允許」後就會打開。') : ct('「{name}」還沒打開：macOS 可能正在問 Castpane 能不能打開它。到整個螢幕或在 Mac 上看看，按「允許」後就會打開。')).replace('{name}', () => asked),
         buttons: there ? [{ text: ct('好'), bold: true }] : [{ text: ct('好') }, { text: ct('整個螢幕'), bold: true, onClick: goDesktop }],
-      }).open();
+      });
       return;
     }
     if (msg.late) { if (msg.ok) toast(ct('已在 Mac 上打開「{name}」').replace('{name}', () => asked));return; }
     const file = fileOpening, here = dockInPlace;fileOpening = '';dockInPlace = false;
-    if (!msg.ok && (launching.value === FINDER || file || here)) { stopLaunch();toast(ct('這個項目打不開，Dock 可能已經變了')); }
+    if (!msg.ok && (launching.value === FINDER || file || here)) { cancelLaunch();toast(ct('這個項目打不開，Dock 可能已經變了')); }
     else if (msg.ok && file) toast(ct('已在 Mac 上打開「{name}」').replace('{name}', () => file));
   }
   else if (msg.t === 'quit') { if (macWindows.value) setTimeout(() => link?.send({ t: 'dock' }), 1200);if (!msg.ok) { toast(ct('這個 App 沒有結束'));if (quitWatch?.bundle === msg.bundle) quitWatch = null; } }
@@ -1956,7 +2176,7 @@ function newWindowOf(a) {
   waitForWindow(a.bundle, before, () => toast(ct('沒有開出新視窗')));
 }
 function allWindowsOf(a) {
-  if (appMode.value === 'os') { for (const w of orderedWindows.value.filter((x) => x.bundle === a.bundle)) deskRef.value?.place(w); return; }
+  if (appMode.value === 'os') { for (const w of orderedWindows.value.filter((x) => x.bundle === a.bundle)) deskPlace(w); return; }
   showWindows(a.bundle);
 }
 // The Mac's Dock: asked for each time it opens; the windows in it from the list.
@@ -2003,28 +2223,74 @@ let dockAsked = '';
 // picture stays the whole screen, and only a failure is said (the apps asked for, or true for a
 // Dock item).
 let inPlace = new Set(), dockInPlace = false;
+// The one window of an app with that title: none when no window has it, or more than one does.
+const titled = (bundle, title) => { const all = items.value.filter((x) => x.kind === 'window' && x.bundle === bundle && x.title === title);return all.length === 1 ? all[0] : null; };
+// The Trash's window is told by its title and nothing else (the Mac's word for it, else the
+// page's): open before, come while it is waited for, or looked for when the wait is over. Another
+// Finder window, there before or come meanwhile (opened at the Mac, by another app), is never
+// taken in its place, and neither is one of two with that title. Not told in time: chosen by hand
+// (pickTrashWindow).
+// Nor does another stand in for it afterwards. The window opened as the Trash's (trashWindow) is
+// only ever itself, as long as it stays the one chosen (through a connection made again too):
+// sending no picture, stopped or closed, it is not left for the Finder's next window, as another
+// app's would be. And while it is still waited for, no window is taken by itself for another
+// reason (the one shown closed, or one that sends no picture): trashOnly.
+let trashWindow = null;
+const trashOnly = (w) => !!launchTitle || (!!w && trashWindow !== null && w.id === trashWindow);
+function showTrash(w) { trashWindow = w.id;if (appMode.value === 'os') deskRef.value?.place(w);else openWindow(w); }
+// A window put on CastpaneOS's desk by the person's own hand from the page (an app picked from
+// All apps, at once or once the Mac has started it; an app's windows asked for; a Dock folder
+// open already), as one pressed on the desk (osChosen). Not said of the one in front and on
+// show already: an app running already gives a window it had, which may be that very one
+// (Finder asked for with the Trash's window in front), and nothing is chosen then.
+// In front already: the window live here, or, when that is not it, the one the desk itself has
+// in front and on show (the desk is asked: the page has no live window once a picture alone
+// has stopped, or while a list left the window out, and the desk's window in front is the same;
+// a choice said before and never come in front is over then, as when another is said).
+function deskPlace(w) {
+  if (osLive.value?.id !== w.id || w.minimized) { if (!w.minimized && deskRef.value?.inFront(w)) osByHand = false;else osChosen(w); }
+  deskRef.value?.place(w);
+}
 function openFromDock(request, name, kind = 'folder', title = name) {
   dockAsked = name;
   const finder = items.value.filter((x) => x.kind === 'window' && x.bundle === FINDER);
   link?.send({ t: 'dock-open', ...request });
   if (appMode.value === 'desktop') { dockInPlace = true;return; }
-  const open = kind === 'folder' && finder.find((x) => x.title === title);
-  if (open) { if (appMode.value === 'os') deskRef.value?.place(open);else openWindow(open);return; }
+  const byTitle = request.trash === true;
+  const open = kind === 'folder' && (byTitle ? titled(FINDER, title) : finder.find((x) => x.title === title));
+  if (open) { if (byTitle) showTrash(open);else if (appMode.value === 'os') deskPlace(open);else openWindow(open);return; }
   // A file: said once the Mac says it opened (dock-opened below).
   if (kind === 'file') { fileOpening = name;return; }
   waitForWindow(FINDER, new Set(finder.map((x) => x.id)), () => {
-    const now = items.value.find((x) => x.kind === 'window' && x.bundle === FINDER && x.title === title);
-    if (now) { if (appMode.value === 'os') deskRef.value?.place(now);else openWindow(now); } else noWindow();
-  }, name);
+    const now = byTitle ? titled(FINDER, title) : items.value.find((x) => x.kind === 'window' && x.bundle === FINDER && x.title === title);
+    if (now && byTitle) return showTrash(now);
+    if (now) { if (appMode.value === 'os') { osByHand = true;deskRef.value?.place(now); } else openWindow(now);return; }
+    if (byTitle) pickTrashWindow();else noWindow();
+  }, name, 15, byTitle ? title : '');
+}
+// The Trash asked for, and no one window told to be its own (its title in a language the page was
+// not told, or two windows with it): the Finder's windows to choose from, by hand. On
+// CastpaneOS's desk they are put there, as "Show all windows" does. No Finder window at all: as an
+// app that opened none.
+function pickTrashWindow() {
+  if (!orderedWindows.value.some((x) => x.bundle === FINDER)) return noWindow();
+  const on = machine;
+  opDialog({ title: ct('認不出哪個視窗是垃圾桶'), text: ct('垃圾桶應該已經在 Mac 上打開，但從視窗標題認不出是哪一個。請從 Finder 的視窗裡選。'),
+    buttons: [{ text: ct('取消') }, { text: ct('顯示 Finder 的視窗'), bold: true, onClick: () => { if (machine === on && link) allWindowsOf({ bundle: FINDER }); } }] });
 }
 function openDockOther(index, o) { const item = o || dockOthers.value[index];if (item?.name) openFromDock({ index, name: item.name }, item.name, item.kind === 'file' ? 'file' : 'folder'); }
 function openDockTrash() { openFromDock({ trash: true }, ct('垃圾桶'), 'folder', dockTrashTitle.value || ct('垃圾桶')); }
 // A window gone from here (closed, or put in the Dock): the one shown now goes back home.
-function leaveIfShown(w) {
+// waitOn: the wait under way (the Trash's window, say) is not ended by that; it goes on from
+// there. bare: the desk, when that is where it goes back to, brings no window in front by
+// itself (the closed one may still be in its list, and no other was chosen); the window waited
+// for is put in front when it comes.
+function leaveIfShown(w, waitOn = false, bare = waitOn) {
   if (current.value?.kind !== 'window' || current.value.id !== w.id) return;
   // On CastpaneOS's desk only that window's picture stops: the desk stays.
   if (appMode.value === 'os') { choose(null);link?.send({ t: 'stop', keep: true });current.value = null;hasPicture.value = false;osLive.value = null;return; }
-  goBack();
+  goBack(waitOn);
+  if (bare && appMode.value === 'os') deskBack.value = { none: true };
 }
 // A window in the Dock, tapped on the whole screen: it comes out there, as from the Mac's own
 // Dock, and the picture stays the whole screen. Elsewhere (or a Mac from before) it is shown.
@@ -2047,7 +2313,7 @@ function closeWindow(w) {
 // on the Mac).
 function quitApp(w) {
   const name = w.app || apps.value.find((a) => a.bundle === w.bundle)?.name || w.bundle;
-  f7.dialog.create({
+  opDialog({
     title: ct('結束「{name}」？').replace('{name}', () => name),
     text: ct('像在 Mac 上按 ⌘Q，這個 App 的所有視窗都會關閉。有沒存的文件時，Mac 上會先問要不要存。'),
     buttons: [{ text: ct('取消') }, { text: ct('結束'), bold: true, color: 'red', onClick: () => {
@@ -2057,7 +2323,7 @@ function quitApp(w) {
       items.value = items.value.filter((x) => !gone.has(x.id));switcherCards.value = switcherCards.value.filter((x) => !gone.has(x.id));
       if (current.value?.kind === 'window' && gone.has(current.value.id)) leaveIfShown(current.value);
     } }],
-  }).open();
+  });
 }
 // The list came: a window of the app being opened, or the one to come back to.
 // An app asked to quit that still has its windows a few seconds on: it asks something on the Mac
@@ -2068,14 +2334,14 @@ function quitStillOpen() {
   const w = quitWatch;quitWatch = null;
   if (Date.now() - w.at > 15000 || !items.value.some((x) => x.kind === 'window' && x.bundle === w.bundle)) return;
   const there = appMode.value === 'desktop';
-  f7.dialog.create({ title: ct('「{name}」還沒結束').replace('{name}', () => w.name), text: there ? ct('它可能正在 Mac 上詢問（例如要不要存檔），可以在畫面上回答。') : ct('它可能正在 Mac 上詢問（例如要不要存檔），可以到整個螢幕回答。'),
-    buttons: there ? [{ text: ct('好'), bold: true }] : [{ text: ct('好') }, { text: ct('整個螢幕'), bold: true, onClick: () => goDesktop() }] }).open();
+  opDialog({ title: ct('「{name}」還沒結束').replace('{name}', () => w.name), text: there ? ct('它可能正在 Mac 上詢問（例如要不要存檔），可以在畫面上回答。') : ct('它可能正在 Mac 上詢問（例如要不要存檔），可以到整個螢幕回答。'),
+    buttons: there ? [{ text: ct('好'), bold: true }] : [{ text: ct('好') }, { text: ct('整個螢幕'), bold: true, onClick: () => goDesktop() }] });
 }
 // As the Mac's Force Quit: no question asked, nothing saved. Asked once more here.
 function forceQuit(w) {
   w = { ...w, name: w.name || w.app || apps.value.find((a) => a.bundle === w.bundle)?.name || w.bundle };
   const on = machine;
-  f7.dialog.create({ title: ct('強制結束「{name}」？').replace('{name}', () => w.name), text: ct('這是強制結束：App 會直接關掉，不會先存檔或詢問，沒存的內容和它正在做的事都可能不見。'),
+  opDialog({ title: ct('強制結束「{name}」？').replace('{name}', () => w.name), text: ct('這是強制結束：App 會直接關掉，不會先存檔或詢問，沒存的內容和它正在做的事都可能不見。'),
     buttons: [{ text: ct('取消') }, { text: ct('強制結束'), bold: true, color: 'red', onClick: () => {
       // Only to the Mac it was asked about: the page may have gone to another since.
       if (machine !== on || !link) return;
@@ -2086,13 +2352,14 @@ function forceQuit(w) {
       const gone = new Set(items.value.filter((x) => x.kind === 'window' && x.bundle === w.bundle).map((x) => x.id));
       items.value = items.value.filter((x) => !gone.has(x.id));
       setTimeout(list, 1500);
-    } }] }).open();
+    } }] });
 }
 function appsListed() {
   quitStillOpen();
   if (launching.value) {
-    const w = items.value.find((x) => x.kind === 'window' && x.bundle === launching.value && !skipped(x.id));
-    if (w) { launching.value = '';clearInterval(launchTimer);if (appMode.value === 'os') deskRef.value?.place(w);else openWindow(w); }
+    // Waited for by its title (the Trash): that window only, whatever else the app opened since.
+    const w = launchTitle ? titled(launching.value, launchTitle) : items.value.find((x) => x.kind === 'window' && x.bundle === launching.value && !skipped(x.id));
+    if (w) { const trash = !!launchTitle;launching.value = '';launchTitle = '';launchGone = null;clearInterval(launchTimer);if (trash) showTrash(w);else if (appMode.value === 'os') deskPlace(w);else openWindow(w); }
   } else if (resumeItem && appMode.value === 'home') {
     // Not in this list (left out for a moment): the next that has it opens it, unless something
     // else is chosen meanwhile (newPick).
@@ -2119,21 +2386,48 @@ function openApp(a) {
   if (LAUNCHERS.has(a.bundle)) { if (appMode.value === 'os') { osAllOpen.value = true;askIcons(true);return; } if (appMode.value !== 'home') goHome();allAppsAsked.value++;return; }
   if (WHOLE_SCREEN_ONLY.has(a.bundle)) {
     link?.send({ t: 'launch', bundle: a.bundle });
-    f7.dialog.create({ title: ct('「{name}」只能在整個螢幕操作').replace('{name}', () => a.name), text: ct('macOS 不讓它的視窗單獨顯示。它已在 Mac 上打開，可以到整個螢幕使用。'), buttons: [{ text: ct('取消') }, { text: ct('整個螢幕'), bold: true, onClick: goDesktop }] }).open();
+    opDialog({ title: ct('「{name}」只能在整個螢幕操作').replace('{name}', () => a.name), text: ct('macOS 不讓它的視窗單獨顯示。它已在 Mac 上打開，可以到整個螢幕使用。'), buttons: [{ text: ct('取消') }, { text: ct('整個螢幕'), bold: true, onClick: goDesktop }] });
     return;
   }
   const w = recentWindows.value.find((x) => x.bundle === a.bundle);
   // On CastpaneOS's desk the app's window comes up there, not alone.
-  if (w) return appMode.value === 'os' ? deskRef.value?.place(w) : openWindow(w);
+  if (w) return appMode.value === 'os' ? deskPlace(w) : openWindow(w);
   // Not open, or open with no window: started (or asked for a window), then shown once it has one.
   link?.send({ t: 'launch', bundle: a.bundle });
   waitForWindow(a.bundle);
 }
 // Opening an app given up on from the page: its window, if one comes, is not shown.
-function stopLaunch() { launching.value = '';launchSkip = null;launchLabel.value = '';clearInterval(launchTimer); }
+function stopLaunch() { launching.value = '';launchSkip = null;launchTitle = '';launchGone = null;launchLabel.value = '';clearInterval(launchTimer); }
+// The wait ended on its notice, or by the Mac saying it did not open: the closed window it was
+// begun after (launchGone) is left as well, as when the wait gives up.
+function cancelLaunch() { const gone = launchGone;stopLaunch();if (gone) leaveIfShown(gone, false, true); }
 // A window of the app, other than one just gone (an id) or those open before (a Set of ids),
 // looked for each second for 15 seconds.
 let launchSkip = null;
+// The title the window waited for must have (the Trash's), '' for any window of the app. It ends
+// with the wait (found, given up, cancelled, another window opened alone, the connection ended):
+// a list come after that finds nothing by it. So does another choice made by hand end it: the
+// whole screen gone to (goDesktop), another window put in front on CastpaneOS's desk (osChosen).
+// The Trash's window, come after that, takes nothing over; it is one more of the Finder's windows
+// to open. A window the desk puts in front by itself (one kept from before, back in the list) is
+// no choice, and the wait goes on: the Trash's window still comes, in front of it.
+let launchTitle = '';
+// The window shown that closed, while its app's next one is looked for in its place: left for
+// the home however that wait ends with no window (given up, cancelled on its notice, refused by
+// the Mac, another wait begun in its place).
+let launchGone = null;
+// The choice (pick) the wait was begun under.
+let launchPick = 0;
+// What the person asks for now: a wait they began (an app, a Dock folder, the Trash, a new
+// window; not the page's own look for a window's next one, which skips that window's id) since
+// the window shown was chosen. A window chosen by hand after the wait began is not held to it.
+// The Trash's is ended by any choice by hand, so while it goes on it is what is asked for.
+// The window chosen, asked for again at another size (the setting to fit windows switched, its
+// app put on or off the list of those left at their own size): a new pick, so what was on its
+// way for the size before shows nothing, but the same choice. A wait the person began under it
+// is still what they ask for, not one from before another window was chosen.
+function samePick(w) { const kept = launchPick === pick, p = newPick(w);if (kept) launchPick = pick;return p; }
+const askedNow = () => !!launching.value && typeof launchSkip !== 'number' && (launchPick === pick || !!launchTitle);
 const skipped = (id) => (launchSkip instanceof Set ? launchSkip.has(id) : id === launchSkip);
 // The name shown while waiting, when it is not the app's (a folder the Finder opens).
 const launchLabel = ref('');
@@ -2141,13 +2435,16 @@ const launchLabel = ref('');
 // An app with no window of its own to show (one in the menu bar, one that only draws over
 // the whole screen) is offered the whole screen instead.
 function noWindow() {
-  f7.dialog.create({ title: ct('這個 App 沒有開出視窗'), text: ct('有些 App 只在選單列或整個螢幕上出現，沒有可以單獨顯示的視窗。要改看整個螢幕嗎？'), buttons: [{ text: ct('取消') }, { text: ct('整個螢幕'), bold: true, onClick: goDesktop }] }).open();
+  opDialog({ title: ct('這個 App 沒有開出視窗'), text: ct('有些 App 只在選單列或整個螢幕上出現，沒有可以單獨顯示的視窗。要改看整個螢幕嗎？'), buttons: [{ text: ct('取消') }, { text: ct('整個螢幕'), bold: true, onClick: goDesktop }] });
 }
-function waitForWindow(bundle, skip = null, giveUp = noWindow, label = '', most = 15) {
-  launching.value = bundle;launchSkip = skip;launchLabel.value = label;
+function waitForWindow(bundle, skip = null, giveUp = noWindow, label = '', most = 15, title = '') {
+  // Begun in the place of the wait after a window that closed: that window is left first.
+  const gone = launchGone;launchGone = null;
+  if (gone && gone.id !== skip) leaveIfShown(gone, false, true);
+  launching.value = bundle;launchSkip = skip;launchLabel.value = label;launchTitle = title;launchPick = pick;
   clearInterval(launchTimer);
   let tries = 0;
-  launchTimer = setInterval(() => { if (!launching.value || ++tries > most) { clearInterval(launchTimer);if (launching.value) { launching.value = '';launchSkip = null;launchLabel.value = '';giveUp(); } return; } list(); }, 1000);
+  launchTimer = setInterval(() => { if (!launching.value || ++tries > most) { clearInterval(launchTimer);if (launching.value) { launching.value = '';launchSkip = null;launchTitle = '';launchGone = null;launchLabel.value = '';giveUp(); } return; } list(); }, 1000);
   if (skip) list();
 }
 // Waiting for the window after one gone is dropped once the person goes elsewhere.
@@ -2229,6 +2526,8 @@ function fitTo(w, p = { n: pick, link }) {
 // A window that sends no picture (hidden, never drawn): the app's next window instead, once.
 // Timed from its start answered (armPictureWatch), not from its choice: a start still waiting for
 // its turn, or for its answer, is not given up on for another window.
+// Not for the Trash's window, nor when the 5 s end while the Trash's is waited for (trashOnly):
+// no other is taken then, and none later on behind what is said of the Trash.
 let noPicture = 0, pictureWatch = null;
 onBeforeUnmount(() => clearTimeout(noPicture));
 function watchPicture(w, tried, p) { clearTimeout(noPicture);pictureWatch = { w, tried, p }; }
@@ -2238,7 +2537,7 @@ function armPictureWatch(msg) {
   pictureWatch = null;clearTimeout(noPicture);
   const { w, tried, p } = pw;
   noPicture = setTimeout(() => {
-    if (!stillPicked(p) || hasPicture.value || appMode.value !== 'app' || !current.value || current.value.id !== w.id) return;
+    if (!stillPicked(p) || hasPicture.value || appMode.value !== 'app' || !current.value || current.value.id !== w.id || trashOnly(w)) return;
     const next = orderedWindows.value.find((x) => x.bundle && x.bundle === w.bundle && x.id !== w.id && !tried.has(x.id));
     if (!next) return;
     recent.value = recent.value.filter((x) => x !== w.id);
@@ -2264,11 +2563,13 @@ function snapCurrent() {
     for (const k of Object.keys(snaps).slice(0, -8)) delete snaps[k];
   } catch { /* no picture to keep */ }
 }
-async function openWindow(w, keepOrder = false, tried = new Set()) {
+async function openWindow(w, keepOrder = false, tried = new Set(), again = false) {
   // The last window picked is the one shown: one picked before it, still being made its
   // shape, shows nothing when its answer comes.
-  const p = newPick(w);
-  stopFollowing();
+  // again: the window chosen, asked for at another size (samePick). What the person waits for
+  // goes on; only the page's own look for a window's next one ends, as with any window opened.
+  const p = again ? samePick(w) : newPick(w);
+  if (!again || typeof launchSkip === 'number') stopFollowing();
   snapCurrent();
   switcherOpen.value = false;menuOpen.value = false;settingsOpen.value = false;
   if (!keepOrder) used(w.id);
@@ -2278,6 +2579,9 @@ async function openWindow(w, keepOrder = false, tried = new Set()) {
   if (appMode.value !== 'app') { fromOs = appMode.value === 'os' || (appMode.value === 'desktop' && fromOs);appMode.value = 'app';mode.value = 'direct'; }
   // While it is made its shape, nothing of the picture before is drawn or shows.
   choose(w);
+  // Nothing is typed at the picture shown meanwhile either (this window's before it is made its
+  // shape, or another's): not until the start that follows is answered.
+  started.value = null;
   resetView();hasPicture.value = false;notice.value = ct('正在打開…');
   await nextTick();
   if (!stillPicked(p)) return;
@@ -2301,21 +2605,84 @@ async function openWindow(w, keepOrder = false, tried = new Set()) {
 // second of work).
 const osAvailable = computed(() => typeof window !== 'undefined' && (isTouch ? deviceKind() !== 'phone' : window.innerWidth >= 1024));
 const deskRef = ref(null), machineId = ref(''), osLive = ref(null), osAllOpen = ref(false);
+// The window shown that the Mac said is closed (stopped, closed) or gone (its own start's error):
+// its last picture may stay a while (its app's next window looked for, or the page left where it
+// is), but it takes nothing. Until it is started all the same and shown; another picture shown
+// in its place is not held to it. The connection's own (endOps).
+const dead = shallowRef(null);
+// The window or screen whose start the Mac answered last (started, taken and shown): its
+// picture is the one the Mac gives what is typed and pointed. None once that picture stopped
+// while another was being started or made its shape, until that one's start is answered.
+const started = shallowRef(null);
+// Whether the picture shown can be typed, pressed and pointed at: its start answered (not one
+// only asked for, whose window may be gone by the time the Mac comes to it, nor one the Mac
+// has turned from, nor while it or another is being made its shape, which the Mac puts in
+// front), and not one closed or gone. On the desk with no window in front there is none (the
+// pencil's card or the key panel may still be open there by touch). Nor is there one while a
+// window chosen is not shown yet (made its shape before its first start: its keyboard may be
+// up, and the Mac has not said it is there at all). Nor on the whole screen with no screen
+// started (the list not come yet, the screen not in it, none allowed): its keys, card and
+// clipboard are there, and the Mac would give what they send to whatever it has in front.
+// Only the home, with nothing chosen and none shown, is not held to this: it has no key, card
+// or clipboard to press (goHome closes them), and its typing field is disabled (fieldOff).
+const live = computed(() => !(appMode.value === 'os' && !osLive.value) && (current.value ? sameTarget(current.value, started.value) && !sameTarget(current.value, dead.value) : !chosenRef.value && appMode.value === 'home'));
+// Said closed or gone: what was typed at it and still waits for the direct link is not sent
+// (nor at any stop the Mac says: onMessage).
+watch(dead, (d) => { if (d) link?.dropHeld?.(); }, { flush: 'sync' });
+// Whether the typing field can be had at all: not with nothing chosen (the home, the desk with
+// no window in front), nor when what is chosen is closed or gone. A window being opened keeps
+// it (a keyboard up stays up from one window to the next); what is typed meanwhile goes nowhere.
+const fieldOff = computed(() => !chosenRef.value || sameTarget(chosenRef.value, dead.value) || (appMode.value === 'os' && !osLive.value));
+// A start's error that says the window is gone, said of the one shown (its own start's, or the
+// Mac's own start again of it): nothing is typed at it from now on.
+function goneShown(msg) { if (msg.where === 'start' && msg.message === 'gone' && sameTarget(wanted, current.value)) dead.value = { ...current.value }; }
+// Off: the typing field is let go with what it held, and cannot be gone back to (it is
+// disabled: Tab passes it by, a focus asked for is not given) until something is chosen again.
+// On a computer the field it had while the page stayed where it was (its app's next window
+// followed to, the same window started after all) is given back then, unless something else
+// has the focus by now (the pencil's card, written in meanwhile); not after the home, and not
+// by touch (a keyboard comes up only by the person's own tap), nor on a connection made after
+// this one ended.
+let fieldHeld = false;
+const focusNowhere = () => !document.activeElement || document.activeElement === document.body;
+watch(fieldOff, (off) => {
+  const field = typing.value;
+  if (!off) { if (fieldHeld) { fieldHeld = false;nextTick(() => { if (focusNowhere()) typing.value?.focus({ preventScroll: true }); }); } return; }
+  fieldHeld = !isTouch && linkOpen && appMode.value !== 'home' && !!field && document.activeElement === field;
+  if (isTouch) keyboardOpen.value = false;
+  field?.blur();fieldLeft();
+});
 // The Mac's list has come for this connection (its home stops saying it is loading).
 const listed = ref(false);
+// A window put in front on the desk by the person's own hand (the desk says so: pressed, taken
+// from its Dock or its hint; not one the desk brings back by itself): that choice stays. The
+// Trash's window still waited for is no longer brought in front of it.
+// (osByHand: the window that comes in front next was put there by hand. Only that ends what the
+// Trash's window is; another the desk brings in front by itself, back on it or as a list comes,
+// does not, so the Trash's window taken out again later is still the Trash's. It names the
+// window pressed and counts for that window only: a press does not always change the desk's
+// window in front (one still marked in front there that the Mac had put in its Dock), and is
+// then not taken, later, for a choice of another window. The window of a Dock folder that was
+// not open, placed once it has opened, is by hand as well: whichever comes next.)
+let osByHand = false;
+function osChosen(win) { osByHand = win ? win.id : true;if (launchTitle) stopLaunch(); }
 // The desk's window in front, live over its body: its picture started when it changes, the
 // box only moved when the window is dragged or resized. None in front: the picture stops.
 function osFocus(f) {
   if (appMode.value !== 'os') return;
   osDesk.value = f?.desk || null;
-  if (!f) { osPick = newPick(null);choose(null);if (osLive.value) { snapCurrent();link?.send({ t: 'stop', keep: true });current.value = null;hasPicture.value = false; } osLive.value = null;return; }
+  // (None in front is no choice of another window, and comes of the desk itself too: resized,
+  // a list without the window for a moment, its hint up after a connection made again. The
+  // Trash's window stays the Trash's until something else is chosen; left forgotten, it would
+  // come back as any Finder window, and another be taken in its place when it closes.)
+  if (!f) { const bin = trashWindow;osByHand = false;osPick = newPick(null);if (bin !== null) trashWindow = bin;choose(null);if (osLive.value) { snapCurrent();link?.send({ t: 'stop', keep: true });current.value = null;hasPicture.value = false; } osLive.value = null;return; }
   const changed = osLive.value?.id !== f.win.id;
   if (deskBack.value) { deskBack.value = null;if (pickByHand) { pickByHand = false;notice.value = ''; } }
   osLive.value = { id: f.win.id, rect: f.rect };
   // A window in front that is not made the desk's shape (the setting off, or its app left at its
   // own size): its picture starts as it is, and a drag or resize only moves the box.
   if (!changed && !needsFit(f.win)) { clearTimeout(osFitTimer);return; }
-  if (changed) osPick = newPick(f.win);
+  if (changed) { if (osByHand !== true && osByHand !== f.win.id) osByHand = false;const bin = !osByHand && f.win.id !== trashWindow ? trashWindow : null;osByHand = false;osPick = newPick(f.win);if (bin !== null) trashWindow = bin; }
   const p = osPick;
   // The Mac's window made the shape of this one's body (no bands around its picture), then its
   // picture started; made again once a resize has settled. Measured against the size it was
@@ -2341,7 +2708,9 @@ function osFocus(f) {
   // The window that was live stops at once (its last picture kept), left at its box's shape
   // (keep): its frames, still coming while this one was made the right size, were drawn over this one.
   // Frames of the one before still being decoded are dropped before they are drawn (newPicture).
-  if (changed) { clearTimeout(osFitTimer);snapCurrent();link?.send({ t: 'stop', keep: true });choose(f.win);osWaitStart = f.win.id;resetView();hasPicture.value = false;osFitted = null;nextTick(refit);return; }
+  // Stopped by the page: what the Mac answered of it is no answer of the same window put in
+  // front again (its picture is started anew then).
+  if (changed) { clearTimeout(osFitTimer);snapCurrent();link?.send({ t: 'stop', keep: true });started.value = null;choose(f.win);osWaitStart = f.win.id;resetView();hasPicture.value = false;osFitted = null;nextTick(refit);return; }
   if (osFitted && Math.abs(osFitted.width - f.rect.width) <= 2 && Math.abs(osFitted.height - f.rect.height) <= 2) { clearTimeout(osFitTimer);return; }
   clearTimeout(osFitTimer);
   osFitTimer = setTimeout(() => { if (osLive.value?.id === f.win.id) refit(); }, 600);
@@ -2372,8 +2741,8 @@ function askShots() {
   link.send({ t: 'shots', ids: behind.map((o) => o.id), thumb: width });
 }
 let fromOs = false;
-function goOs() {
-  goHome();fromOs = false;
+function goOs(waitOn) {
+  goHome(waitOn);fromOs = false;
   clearInterval(shotsTimer);shotsTimer = setInterval(() => { if (appMode.value === 'os') askShots();else clearInterval(shotsTimer); }, 1000);
   // By touch, a finger on a window points where it is (the mode's switch is not on the desk).
   if (isTouch) mode.value = 'direct';
@@ -2381,24 +2750,34 @@ function goOs() {
   clearInterval(osTimer);osTimer = setInterval(() => { if (appMode.value === 'os' && document.visibilityState === 'visible') list();else if (appMode.value !== 'os') clearInterval(osTimer); }, 5000);
 }
 onBeforeUnmount(() => clearInterval(osTimer));
-function goHome() {
+// waitOn (true, from leaveIfShown only): the window shown closed by itself, and the wait under
+// way is kept. By the person's own hand the home ends it, as any other choice does.
+function goHome(waitOn) {
   // Whatever was being opened or made its shape is let go: the home stays the home.
   newPick(null);deskBack.value = null;fitWait?.cancel();clearTimeout(noPicture);clearTimeout(fitTimer);clearTimeout(osFitTimer);
   snapCurrent();
   closeWindowViews();
   menuOpen.value = false;settingsOpen.value = false;switcherOpen.value = false;compose.value = false;panel.value = false;clipOpen.value = false;
-  if (keyboardOpen.value) { keyboardOpen.value = false;typing.value?.blur(); }
+  // Nothing is typed from the home: the field is left even when the keys' row was not open (a
+  // computer's own keyboard, the field taken by a press in the picture).
+  keyboardOpen.value = false;typing.value?.blur();fieldHeld = false;
   // A start still on its way is not shown when it answers, nor anything of its picture.
   choose(null);
   link?.send({ t: 'stop' });
-  stopFollowing();
+  if (waitOn !== true) stopFollowing();
   current.value = null;hasPicture.value = false;fitSize = null;osLive.value = null;osWaitStart = null;
   appMode.value = 'home';
   list();link?.send({ t: 'apps' });if (macWindows.value) link?.send({ t: 'dock' });
 }
 // Left from CastpaneOS for the whole screen or a window alone: back goes back to it, not home.
-function goBack() { if (fromOs && osAvailable.value) goOs();else goHome(); }
+// (Back on the desk the window that was shown alone is put in front again by the desk: no
+// choice of another, so the Trash's window is still the Trash's there. From the whole screen
+// there is none left to keep: going to it was a choice.)
+function goBack(waitOn) { if (fromOs && osAvailable.value) { const bin = trashWindow;goOs(waitOn);trashWindow = bin; } else goHome(waitOn); }
 function goDesktop() {
+  // The whole screen is a choice: the Trash's window, still waited for, does not take its place
+  // when it comes, and nothing is said of it once the wait would have ended.
+  if (launchTitle) stopLaunch();
   newPick(null);fitWait?.cancel();clearTimeout(noPicture);clearTimeout(fitTimer);clearTimeout(osFitTimer);
   if (appMode.value !== 'desktop') fromOs = appMode.value === 'os' || (appMode.value === 'app' && fromOs);
   // A keyboard that came up by itself in a window is kept, now as if called up: the whole
@@ -2419,19 +2798,19 @@ function toggleNever() {
   const w = chosenWindow();if (!w) return;
   const on = !neverFits(w.bundle);
   setNever(w.bundle, w.app || w.title, on);
-  if (on) unfitAndShow(w);else openWindow(w, true);
+  if (on) unfitAndShow(w);else openWindow(w, true, undefined, true);
 }
 function toggleFit() {
   menuOpen.value = false;
   prefs.fit = prefs.fit === false;localSet('castpane-remote-prefs', JSON.stringify(prefs));
   const w = chosenWindow();
   if (!w) return;
-  if (prefs.fit === false) unfitAndShow(w);else openWindow(w, true);
+  if (prefs.fit === false) unfitAndShow(w);else openWindow(w, true, undefined, true);
 }
 // The window put back at its own size, then shown as it is (a moment later, once the Mac has).
 function unfitAndShow(w) {
   link?.send({ t: 'unfit' });fitSize = null;
-  const p = newPick(w);
+  const p = samePick(w);
   setTimeout(() => { if (stillPicked(p)) show(w); }, 300);
 }
 // The area no longer the size its window was made (none made: as it was).
@@ -2673,7 +3052,9 @@ async function pasteToMac() {
   // The connection it was pressed on: one ended meanwhile (another Mac, left, reconnected)
   // gets none of it.
   const l = link;
-  if (!l) return;
+  // Nothing to take it when pressed: nothing is read, asked or pasted, now or once there is
+  // (the same window started while this device's clipboard was being read).
+  if (!l || !live.value) return;
   let s = null;
   const was = pick;
   try { s = await navigator.clipboard.readText(); } catch { /* refused or not there */ }
@@ -2692,7 +3073,7 @@ async function pasteToMac() {
 // Mac has the text: no ⌘V.
 async function pasteAtCursor(v, quiet = false, l = link, job = pasteJob(l)) {
   try {
-    if (!l || link !== l) return false;
+    if (!l || link !== l || !live.value) return false;
     if (!v) { if (!quiet) toast(ct('這台裝置的剪貼簿裡沒有文字'));return false; }
     if (v.length > 100000) { toast(ct('文字太長，最多 100 000 字'));return false; }
     if (!v.isWellFormed()) v = v.toWellFormed();
@@ -2727,7 +3108,10 @@ async function putOnMac(s, l = link) {
 // that (its text by a second event, or late, after the 300 ms) pastes nothing, for GESTURE_TAIL
 // once it is done: a paste then cannot be told from that late text, and a second paste is worse
 // than none. A new ⌘V starts its own. Left (the field, the connection), it is cancelled: its
-// text, if it is on its way to the Mac, is not pasted.
+// text, if it is on its way to the Mac, is not pasted. Pressed with nothing to take it (a window
+// still being opened), it is cancelled from the start: its text and its 300 ms come to nothing
+// even if that window has started by then (⌘V alone would paste what the Mac held before), and
+// what comes of it is still taken as its own, not as a paste of its own.
 const GESTURE_TAIL = 1500;
 let vPress = null, gestureTimer = 0;
 // Every paste on its way (its text going to the Mac, its ⌘V and Return to follow), with the
@@ -2741,7 +3125,7 @@ function pasteJob(l = link, fromField = true) {
   if (fromField) fieldJobs.add(j);
   return j;
 }
-const jobLive = (j) => !!j && !j.cancelled && j.link === link && j.pick === pick && (!j.field || j.field === typing.value);
+const jobLive = (j) => !!j && !j.cancelled && j.link === link && j.pick === pick && live.value && (!j.field || j.field === typing.value);
 function endGesture() {
   const g = vPress;vPress = null;clearTimeout(gestureTimer);if (g) g.cancelled = true;
   for (const j of fieldJobs) j.cancelled = true;
@@ -2755,13 +3139,15 @@ function gestureDone(g) {
 function startGesture(mods) {
   // The one before, its text perhaps still on its way to the Mac, is not cancelled by this one.
   vPress = null;clearTimeout(gestureTimer);
-  const g = vPress = Object.assign(pasteJob(), { mods, state: 'waiting' });
+  const g = vPress = Object.assign(pasteJob(), { mods, state: 'waiting', cancelled: !live.value });
   gestureTimer = setTimeout(() => {
     if (vPress !== g || g.state !== 'waiting') return;
     // Its text come into the field by a way nothing took it from (an input method's): that
     // text, not ⌘V alone, which would paste what the Mac held before.
     const left = g.field && g.field === typing.value ? g.field.value : '';
-    if (left && gestureLive(g)) { g.field.value = '';gestureText(left);return; }
+    // Taken out of the field even when this ⌘V can paste nothing: left there, it would go as
+    // typed with whatever is typed next, or as the text of the next ⌘V.
+    if (left) { g.field.value = '';if (gestureLive(g)) { gestureText(left);return; } }
     g.state = 'taken';fieldJobs.delete(g);
     if (gestureLive(g)) pasteKey(g.mods, g.link);
     gestureDone(g);
@@ -2870,7 +3256,8 @@ function keyDown(e) {
     link?.send({ t: 'key', code: habit.code, down: true, mods: m });link?.send({ t: 'key', code: habit.code, down: false, mods: m });releaseMods();
     return;
   }
-  if (meta && (e.code === 'KeyC' || e.code === 'KeyX') && !ctrl && !e.altKey) macCopied = true;
+  // (Pressed with no picture to take it, it copied nothing there.)
+  if (meta && (e.code === 'KeyC' || e.code === 'KeyX') && !ctrl && !e.altKey && live.value) macCopied = true;
   // ⌘V held: pasted once, when first pressed (its text checked and on the Mac first); the
   // keyboard's repeats are not more pastes, nor a ⌘V of their own that skips that.
   if (meta && e.code === 'KeyV' && !ctrl && !e.altKey && e.repeat) { e.preventDefault();return; }
@@ -2901,6 +3288,9 @@ function typingBlur(e) {
   if ((ringPress || (rowPress && !compose.value && !panel.value)) && keyboardOpen.value) { setTimeout(() => typing.value?.focus({ preventScroll: true }), 0);return; }
   // On a computer the row stays until its button closes it: the keyboard there isn't going anywhere.
   if (isTouch) keyboardOpen.value = false;
+  fieldLeft();
+}
+function fieldLeft() {
   for (const code of sentDown) link?.send({ t: 'key', code, down: false, mods: [] });
   sentDown.clear();
   // A ⌘V in hand: not pasted once the field has gone (its text, if on its way, neither).
@@ -2915,6 +3305,9 @@ function keyUp(e) {
 <style>
 .remote-note {font-size:13px;line-height:1.5;color:var(--dp-color-text-secondary,#8e8e93);margin:12px calc(var(--f7-block-padding-horizontal,16px) + 16px);}
 .remote-error {color:#ff453a;}
+.remote-busy {display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;}
+.remote-busy .remote-pill {flex:none;}
+.remote-busy .remote-pill:disabled {opacity:.4;cursor:default;}
 .remote-standin {margin-left:var(--f7-block-padding-horizontal,16px);margin-right:var(--f7-block-padding-horizontal,16px);display:flex;gap:10px;align-items:flex-start;font-size:14px;line-height:1.5;padding:12px 14px;border-radius:14px;background:rgba(255,159,10,.14);}
 .remote-standin .icon {color:#ff9f0a;flex:none;margin-top:1px;}
 .remote-tiles {display:flex;flex-wrap:wrap;gap:16px;padding:0 var(--f7-block-padding-horizontal,16px);}

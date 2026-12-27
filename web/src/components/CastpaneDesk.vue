@@ -16,7 +16,7 @@
     </div>
     <div v-for="o in shown" :key="o.id" class="cp-win" :class="{focus: focused === o.id, max: o.max}" :data-id="o.id"
          :style="o.max ? {zIndex: o.z} : {left: o.x + 'px', top: o.y + 'px', width: o.w + 'px', height: o.h + 'px', zIndex: o.z}"
-         @pointerdown="raise(o)">
+         @pointerdown="byHand(o.win);raise(o)">
       <div class="cp-win-bar" @pointerdown="dragStart($event, o)" @dblclick="toggleMax(o)">
         <button type="button" class="cp-light close" :title="ct('關閉視窗')" :aria-label="ct('關閉視窗')" @pointerdown.stop @click="close(o)"></button>
         <button type="button" class="cp-light minimize" :title="ct('縮到 Dock')" :aria-label="ct('縮到 Dock')" @pointerdown.stop @click="minimize(o)"></button>
@@ -35,8 +35,9 @@
     </div>
     <div v-if="!shown.length" class="cp-desk-empty">{{ ct('從左側的 Dock 打開 App，視窗會出現在這裡，可以拖動和縮放。') }}</div>
     <!-- What the page says of the window gone back to (looked for, or given up on and what to do
-         next): under the bar, over the windows, never in the way of a click. -->
-    <div v-if="hint" class="cp-desk-hint" role="status">{{ hint }}</div>
+         next): under the bar, over the windows, never in the way of a click. Its button, when that
+         window is still there, puts that very one on the desk. -->
+    <div v-if="hint" class="cp-desk-hint-box"><div class="cp-desk-hint" role="status">{{ hint }}</div><button v-if="hintWin" type="button" class="cp-desk-hint-go" @click="byHand(hintWin);place(hintWin)">{{ hintGo }}</button></div>
     <!-- The Mac's Dock at the left, as on the Remote home: its apps (a dot beside those running); a tap brings up the app's window here. -->
     <div class="cp-dock" role="toolbar" :aria-label="ct('Dock')">
       <button v-for="a in dockApps" :key="a.bundle" type="button" class="cp-dock-app" :class="{running: a.running}" :data-bundle="a.bundle" :title="a.name" :aria-label="a.name" @click="held ? (held = false) : pick(a)" @contextmenu.prevent="dockContext($event, a)" @pointerdown="holdDown($event, a)" @pointermove="holdMove" @pointerup="holdEnd" @pointercancel="holdEnd">
@@ -44,7 +45,7 @@
       </button>
       <!-- Then, as the Mac's Dock: the windows put in it, the folders and files kept there, the Trash. -->
       <div v-if="inDock.length || others.length || trash" class="cp-dock-sep" aria-hidden="true"></div>
-      <button v-for="w in inDock" :key="'w' + w.id" type="button" class="cp-dock-app cp-dock-window" :data-id="w.id" :title="w.title || w.app" :aria-label="w.title || w.app" @click="place(w)">
+      <button v-for="w in inDock" :key="'w' + w.id" type="button" class="cp-dock-app cp-dock-window" :data-id="w.id" :title="w.title || w.app" :aria-label="w.title || w.app" @click="byHand(w);place(w)">
         <img v-if="w.thumb" class="cp-dock-thumb" :src="w.thumb" alt=""/><img v-if="icons[w.bundle]" class="cp-dock-badge" :src="icons[w.bundle]" alt=""/>
       </button>
       <button v-for="(o, i) in others" :key="'o' + i" type="button" class="cp-dock-app cp-dock-other" :data-index="i" :title="o.name" :aria-label="o.name" @click="$emit('other', i, o)">
@@ -59,8 +60,8 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { ct } from '../js/text.js';
-const props = defineProps({ name: { type: String, default: '' }, machine: { type: String, default: '' }, windows: { type: Array, default: () => [] }, icons: { type: Object, default: () => ({}) }, dockApps: { type: Array, default: () => [] }, others: { type: Array, default: () => [] }, trash: { type: Boolean, default: false }, snaps: { type: Object, default: () => ({}) }, stats: { type: Object, default: () => ({}) }, back: { type: Object, default: null }, hint: { type: String, default: '' } });
-const emit = defineEmits(['home', 'all', 'desktop', 'open', 'app', 'closeWindow', 'minimize', 'live', 'other', 'trash', 'appMenu', 'lost']);
+const props = defineProps({ name: { type: String, default: '' }, machine: { type: String, default: '' }, windows: { type: Array, default: () => [] }, icons: { type: Object, default: () => ({}) }, dockApps: { type: Array, default: () => [] }, others: { type: Array, default: () => [] }, trash: { type: Boolean, default: false }, snaps: { type: Object, default: () => ({}) }, stats: { type: Object, default: () => ({}) }, back: { type: Object, default: null }, hint: { type: String, default: '' }, hintWin: { type: Object, default: null }, hintGo: { type: String, default: '' } });
+const emit = defineEmits(['home', 'all', 'desktop', 'open', 'app', 'closeWindow', 'minimize', 'live', 'chosen', 'other', 'trash', 'appMenu', 'lost']);
 const deskEl = ref(null), focused = ref(null);
 // The desk's bar, as tall as the Remote home's (no window goes under it).
 const BAR = 54;
@@ -153,6 +154,14 @@ function place(win) {
   const o = { id: win.id, x: narrow ? 70 + n * 4 : 100 + n * 36, y: narrow ? BAR + 10 + n * 24 : BAR + 14 + n * 30, w: Math.round(Math.max(narrow ? 240 : 260, w)), h: Math.round(Math.max(narrow ? 160 : 180, h) + 30), z: ++top, max: false };
   placed.value = [...placed.value, o];focused.value = o.id;keep();
 }
+// Another window than the one in front, put in front by the person's own hand (pressed, taken
+// from the Dock or the hint, its app picked in the Dock): the page is told (chosen), before the
+// window comes in front. Not said of one this desk puts in front by itself (coming in, going
+// back) nor of one the page places. The one in front is the one on show there: a window still
+// marked in front that the Mac has since put in its Dock is not it.
+function byHand(win) { if (win && !(focused.value === win.id && shown.value.some((o) => o.id === win.id))) emit('chosen', win); }
+// The same, asked by the page of a window it is about to place here itself.
+function inFront(win) { return focused.value === win.id && shown.value.some((o) => o.id === win.id); }
 function update(id, patch) { placed.value = placed.value.map((o) => (o.id === id ? { ...o, ...patch } : o)); }
 function raise(o) { focused.value = o.id;if (o.z !== top) { update(o.id, { z: ++top });keep(); } }
 function toggleMax(o) { update(o.id, { max: !o.max });keep(); }
@@ -161,7 +170,7 @@ function minimize(o) { mark(restored, o.id, false);mark(hidden, o.id, true);if (
 // A Dock app: its window used last comes here, or the app is started (the page opens it).
 function pick(a) {
   const w = props.windows.find((x) => x.bundle === a.bundle && !isMin(x)) || props.windows.find((x) => x.bundle === a.bundle);
-  if (w) place(w);else emit('app', a);
+  if (w) { byHand(w);place(w); } else emit('app', a);
 }
 // By touch (no right click), a Dock app held half a second gives its menu; the tap after it does nothing.
 let held = false, holdAt = null, holdTimer = 0;
@@ -188,7 +197,7 @@ function dockContext(e, a) {
 onBeforeUnmount(() => clearTimeout(holdTimer));
 // The windows on show and not in front, the top ones first, with their body's width.
 function behind() { return shown.value.filter((o) => o.id !== focused.value).sort((a, b) => (b.z || 0) - (a.z || 0)).map((o) => ({ id: o.id, width: o.max ? (deskEl.value?.clientWidth || o.w) : o.w })); }
-defineExpose({ place, behind });
+defineExpose({ place, behind, inFront });
 // The window in front is live: the page lays its picture over this window's body, told again as
 // the window moves or is resized (the corner that resizes it sits just outside).
 function liveRect() {
@@ -300,7 +309,9 @@ onBeforeUnmount(() => removeEventListener('pointermove', dragMove));
 .cp-win-grip::after {content:'';position:absolute;right:2px;bottom:2px;width:8px;height:8px;border-right:2px solid rgba(255,255,255,.4);border-bottom:2px solid rgba(255,255,255,.4);}
 .cp-desk-empty {position:absolute;left:50%;top:45%;transform:translate(-50%,-50%);color:#9a9a9f;font-size:14px;}
 /* Under the bar, clear of the Dock at the left; clicks go through it to the windows. */
-.cp-desk-hint {position:absolute;left:50%;top:64px;transform:translateX(-50%);z-index:8999;box-sizing:border-box;max-width:min(560px, calc(100% - 180px));padding:8px 14px;border-radius:14px;background:rgba(44,44,46,.96);box-shadow:0 6px 24px rgba(0,0,0,.45);color:#fff;font-size:13px;line-height:1.4;text-align:center;pointer-events:none;}
+.cp-desk-hint-box {position:absolute;left:50%;top:64px;transform:translateX(-50%);z-index:8999;display:flex;flex-direction:column;align-items:center;gap:6px;box-sizing:border-box;width:max-content;max-width:min(560px, calc(100% - 180px));pointer-events:none;}
+.cp-desk-hint {box-sizing:border-box;max-width:100%;padding:8px 14px;border-radius:14px;background:rgba(44,44,46,.96);box-shadow:0 6px 24px rgba(0,0,0,.45);color:#fff;font-size:13px;line-height:1.4;text-align:center;}
+.remote-stage .cp-desk-hint-go {pointer-events:auto;margin:0;padding:6px 16px;border:0;border-radius:14px;background:#0a84ff;box-shadow:0 6px 24px rgba(0,0,0,.45);color:#fff;font-size:13px;font-weight:600;line-height:1.4;white-space:nowrap;cursor:pointer;}
 .cp-dock {position:absolute;left:12px;top:calc(50% + 27px);transform:translateY(-50%);z-index:9000;display:flex;flex-direction:column;gap:8px;max-height:calc(100% - 94px);overflow-y:auto;scrollbar-width:none;padding:10px 8px;border-radius:22px;background:rgba(40,40,44,.6);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);box-shadow:0 0 0 .5px rgba(255,255,255,.25), 0 10px 40px rgba(0,0,0,.5);}
 .remote-stage .cp-dock-app {position:relative;flex:0 0 auto;width:48px;height:48px;margin:0;padding:0;border:0;background:none;cursor:pointer;}
 .cp-dock-app img {width:48px;height:48px;}
