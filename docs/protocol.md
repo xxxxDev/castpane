@@ -126,11 +126,18 @@ A Unix socket in Castpane's folder. Frames are
 
 The server's first message is `{t:"hello", token}` with the contents of `host.token`. Anything
 else, or a wrong token, closes the connection. The capture core serves one connection at a
-time: a new one is served once the one before has finished ending (its keys let go, its windows
-put back, the Mac locked again when it was unlocked from afar). When that takes more than 20
-seconds, the new one is told `{t:"error", where:"hello", message:"busy"}` and closed with
-nothing served, and the page says to connect again in a moment. The server accepts frames up to
-8 MB.
+time, the newest: a new one is served once the one before has finished ending (its keys let go,
+its windows put back, the Mac locked again when it was unlocked from afar), and one accepted
+before the connection served now, its hello read only after, is closed and never takes its
+place. When that ending takes more than 20 seconds, the new one is told
+`{t:"error", where:"hello", message:"busy", for}` and closed with nothing served; `for` is the
+whole seconds since the connection before ended. The page says to connect again in a moment,
+or, past a minute, that the Mac is stuck ending and that Castpane is to be quit and opened
+again there, with a Retry: it never connects again by itself. A clean-up still going after 20
+seconds no longer holds what matters most: the keys and buttons left held are let go of,
+nothing more of the picture is sent and the Mac is locked again, then and when Castpane stops.
+The connection before has still not ended by that, and a new one stays refused until it has.
+The server accepts frames up to 8 MB.
 
 ### From the page (allow-listed)
 
@@ -194,7 +201,7 @@ closing the session.
 | `fitted`        | `id`, `ok`, `width?`, `height?`, `n?`                                                                           | The answer to `fit`: the size the window took (an app may keep a larger one).|
 | `locked`        | `locked`                                                                                                  | Sent when the Mac locks or unlocks (not at first while unlocked), so the page can ask for its password. |
 | `unlocked`      | `ok`, `busy?`                                                                                             | The answer to `unlock`: whether the Mac unlocked (`busy`: a try too soon after the last). |
-| `error`   | `where`, `message`, `sn?`, `own?`                                                                               | Something failed (`where: "start"`, `message: "gone"` for a closed window, with that `start`'s `sn`, or `own: true` for a start of the Mac's own; `where: "hello"`, `message: "busy"`: not served, the connection before is still ending). |
+| `error`   | `where`, `message`, `sn?`, `own?`, `for?`                                                                       | Something failed (`where: "start"`, `message: "gone"` for a closed window, with that `start`'s `sn`, or `own: true` for a start of the Mac's own; `where: "hello"`, `message: "busy"`: not served, the connection before is still ending, for `for` seconds so far). |
 
 ## The app ⇄ the server: `/api/local/*`
 
