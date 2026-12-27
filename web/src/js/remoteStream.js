@@ -23,25 +23,61 @@ export function hevcDecodes() {
 
 // machine: another Mac that joined this one (docs/multi-mac.md), or empty for this Mac.
 // onCodecFailed: an HEVC stream this browser would not decode after all; ask for H.264.
+// onFrame: a frame has been drawn on the canvas.
 // direct: 'both', 'cloudflare' or 'off' (js/remotePrefs.js).
-export function openRemote({ pass, machine = '', canvas, direct: directPref = 'both', onMessage = () => {}, onState = () => {}, onStats = () => {}, onLink = () => {}, onCodecFailed = () => {} }) {
+// page, was: this connection's name for the server, and the one of this page's it follows when the
+// page makes the connection again by itself (server/remote.js: not taken if another page has the
+// Mac since).
+export function openRemote({ pass, machine = '', canvas, direct: directPref = 'both', page = '', was = '', onMessage = () => {}, onState = () => {}, onStats = () => {}, onLink = () => {}, onCodecFailed = () => {}, onFrame = () => {} }) {
+  // The canvas first: without one (the page gone meanwhile) no socket is opened at all.
+  if (!canvas) throw new Error('no canvas');
+  const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+  // No context to draw with: nothing opened either.
+  if (!ctx) throw new Error('no drawing context');
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(`${proto}//${location.host}/remote?pass=${encodeURIComponent(pass)}${machine ? `&machine=${encodeURIComponent(machine)}` : ''}`);
+  const ws = new WebSocket(`${proto}//${location.host}/remote?pass=${encodeURIComponent(pass)}${machine ? `&machine=${encodeURIComponent(machine)}` : ''}${page ? `&page=${encodeURIComponent(page)}` : ''}${was ? `&was=${encodeURIComponent(was)}` : ''}`);
   ws.binaryType = 'arraybuffer';
   let decoder = null, config = null, needKey = true, closed = false, opened = false, shown = false;
   let frames = 0, bytes = 0, statsAt = performance.now();
   // How long each frame takes from the decoder to the canvas, and how many wait: what the
   // page's automatic size reads to tell a device that cannot keep up.
   const sentAt = new Map();let lagSum = 0, lagCount = 0, queueMax = 0;
-  const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
   // The direct link (server/directLink.js): offered once the Mac has answered; while it is open
   // everything goes and comes that way, and the socket only keeps the session.
   // Input goes the new way only once the server has had all it was sent the old way (an echo by
   // the socket comes back after them): a mouse-up never overtakes its mouse-down.
   let pc = null, dc = null, direct = false, inParts = [], inLength = 0, inputDirect = false, held = null;
-  const sendSocket = (msg) => { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); };
+  // waitStart: a new picture's started not here yet (newPicture): nothing is drawn till then. A
+  // config meanwhile is kept (heldConfig): a Mac from before 2026.11.19 sends its config once,
+  // with the picture's first frame, which may come before or after its started; the last one
+  // kept is applied at the started (one at a time is started, RemotePage.vue). Where a start was
+  // overtaken, that may be the start before's config, until the new one's own comes with its
+  // first frame: no frame of it is drawn. whole: a Mac that gives a key frame asked for with its
+  // config (2026.11.19 on): it is asked for instead.
+  // tail: the direct link has carried something and the echo asked then (n 0, by the socket) is
+  // not back: what still comes by the socket meanwhile was sent before the server took the link,
+  // so before anything the link brought, however the link fares after (closed, it does not end
+  // this: that echo still comes back after all of it). Its frames and configs are not drawn
+  // (tailDropped: a key frame, with its config, asked for once it is over).
+  // tailStarted: a picture started by the direct link within the tail; a stop or a start's error
+  // still coming by the socket then is of a picture before it.
+  let waitStart = false, whole = false, heldConfig = null, tail = false, tailDropped = false, tailStarted = false;
+  // The tail over: what it let go asked for again (a key frame brings its config).
+  function tailOver() {
+    tail = false;tailStarted = false;
+    if (tailDropped) { tailDropped = false;needKey = true;askKey(true); }
+  }
+  // Keys and buttons down as far as the Mac has been sent (by either way), so leaving lets go of
+  // exactly those: one still held back for the direct link never reached it (finish).
+  const downs = new Map();
+  const noteDown = (msg) => {
+    if (msg.t === 'key' && typeof msg.code === 'string') { if (msg.down) downs.set('k' + msg.code, { t: 'key', code: msg.code, down: false, mods: [] });else downs.delete('k' + msg.code); }
+    else if (msg.t === 'button' && Number.isInteger(msg.b)) { if (msg.down) downs.set('b' + msg.b, { t: 'button', b: msg.b, down: false, x: msg.x, y: msg.y });else downs.delete('b' + msg.b); }
+  };
+  const sendSocket = (msg) => { if (ws.readyState === 1) { ws.send(JSON.stringify(msg));noteDown(msg); } };
   const send = (msg) => {
     if (held) { held.push(msg);return; }
+    noteDown(msg);
     if (inputDirect && dc?.readyState === 'open') {
       const data = new TextEncoder().encode(JSON.stringify(msg)), CHUNK = 60 * 1024;
       try {
@@ -82,6 +118,8 @@ export function openRemote({ pass, machine = '', canvas, direct: directPref = 'b
       dc.onclose = () => {
         if (!direct) return;
         direct = false;inputDirect = false;needKey = true;onLink({ rtt, direct });
+        // The page has made the connection again (RemotePage.vue): this one sends nothing more.
+        if (closed) return;
         if (held) { const q = held;held = null;for (const m of q) sendSocket(m); }
         // The Mac told by the socket, so its frames come that way at once.
         sendSocket({ t: 'rtc-close' });
@@ -92,6 +130,7 @@ export function openRemote({ pass, machine = '', canvas, direct: directPref = 'b
         try { pc.close(); } catch {}
       };
       dc.onmessage = (e) => {
+        if (closed) return;
         const m = new Uint8Array(e.data), flags = m[0];
         // As the server takes them: a piece that says more follows is a whole one, and a message
         // is at most 8 MiB (a frame through the hub is no larger).
@@ -102,8 +141,9 @@ export function openRemote({ pass, machine = '', canvas, direct: directPref = 'b
         if (inParts.length > 1) { whole = new Uint8Array(inLength);let o = 0;for (const p of inParts) { whole.set(p, o);o += p.length; } }
         inParts = [];inLength = 0;
         if (!inputDirect && !held) {
-          held = [];sendSocket({ t: 'echo', n: 0 });
-          // Its answer lost (the Mac too busy, or one that never answers): the link is let go.
+          held = [];tail = true;tailStarted = false;sendSocket({ t: 'echo', n: 0 });
+          // Its answer lost (the Mac too busy, or one that never answers): the link is let go (and
+          // the page makes the connection again: what the socket brings cannot be told apart).
           setTimeout(() => { if (held && !inputDirect) { try { dc.close(); } catch {} } }, 5000);
         }
         // Another Mac's words by its link are checked here as its hub checks them (the same file,
@@ -142,6 +182,7 @@ export function openRemote({ pass, machine = '', canvas, direct: directPref = 'b
         if (at !== undefined) { sentAt.delete(ts);lagSum += performance.now() - at;lagCount++; }
         frames++;shown = true;
         send({ t: 'ack' });
+        onFrame();
       },
       error() {
         // HEVC that fails before its first picture: this browser cannot decode it.
@@ -161,13 +202,16 @@ export function openRemote({ pass, machine = '', canvas, direct: directPref = 'b
   ws.onopen = () => { opened = true; onState('open'); };
   ws.onclose = () => { closed = true; try { decoder?.close(); } catch {} try { pc?.close(); } catch {} onState(opened ? 'closed' : 'refused'); };
   ws.onmessage = (e) => {
-    if (typeof e.data === 'string') return text(e.data);
-    // A frame still coming by the socket once the direct link is open: let go (counted shown).
-    if (direct) { send({ t: 'ack' });return; }
+    // Closed by the page (another connection made): nothing more of it is taken.
+    if (closed) return;
+    if (typeof e.data === 'string') return text(e.data, true);
+    // A frame still coming by the socket once the direct link is open, or from before it (tail):
+    // let go (counted shown).
+    if (direct || tail) { if (tail) tailDropped = true;send({ t: 'ack' });return; }
     video(e.data);
   };
   let offered = false;
-  function text(s) {
+  function text(s, bySocket = false) {
     let msg; try { msg = JSON.parse(s); } catch { return; }
     // Offered once the Mac's first word is here: before, the server is still reaching it (another
     // Mac's through this one takes a while), and an offer then went nowhere.
@@ -176,17 +220,30 @@ export function openRemote({ pass, machine = '', canvas, direct: directPref = 'b
     if (msg.t === 'rtc-candidate') { pc?.addIceCandidate({ candidate: msg.candidate, sdpMid: msg.mid }).catch(() => {});return; }
     if (msg.t === 'rtc-none') return;
     if (msg.t === 'echo') {
-      if (msg.n === 0) { if (held) { const q = held;held = null;inputDirect = direct;echoAnswered = echoN;for (const m of q) send(m); } return; }
+      if (msg.n === 0) {
+        if (tail) tailOver();
+        if (held) { const q = held;held = null;inputDirect = direct;echoAnswered = echoN;for (const m of q) send(m); }
+        return;
+      }
       if (Number.isSafeInteger(msg.n) && msg.n > echoAnswered) echoAnswered = msg.n;
       if (msg.n === echoN) { rtt = Math.round(performance.now() - echoAt);onLink({ rtt, direct }); }
       return;
     }
-    if (msg.t === 'config') { config = msg; makeDecoder(); }
-    onMessage(msg);
+    if (msg.t === 'config') {
+      // Waiting for a new picture's started, or by the socket after the direct link carried
+      // something (sent before it, so before the newest picture): not this picture's, or not its
+      // newest. A key frame is asked for, which brings the config again.
+      if (waitStart) { heldConfig = msg;return; }
+      if (bySocket && tail) { needKey = true;tailDropped = true;return; }
+      config = msg; makeDecoder();
+    }
+    if (tail && !bySocket && msg.t === 'started') tailStarted = true;
+    if (bySocket && tailStarted && (msg.t === 'stopped' || (msg.t === 'error' && msg.where === 'start'))) return;
+    onMessage(msg, bySocket && tail);
   }
   function video(buffer) {
     const data = new Uint8Array(buffer);
-    if (!decoder || decoder.state !== 'configured' || data.length < 10) { send({ t: 'ack' }); return; }
+    if (waitStart || !decoder || decoder.state !== 'configured' || data.length < 10) { send({ t: 'ack' }); return; }
     const key = (data[0] & 1) === 1;
     // Waiting for a key frame: one is asked for, not left to the encoder's own interval. By the
     // direct link a key frame can come before the config that goes the hub's way, and then be
@@ -208,6 +265,35 @@ export function openRemote({ pass, machine = '', canvas, direct: directPref = 'b
   }
   return {
     send,
+    // Another picture follows (CastpaneOS's window in front changed): frames of the one before,
+    // still being decoded, are dropped before they are drawn, and nothing is drawn again until
+    // the new one's config and key frame.
+    // whole: the Mac gives a key frame asked for with its config (2026.11.19 on): nothing is
+    // taken until the page has its started (pictureStarted), and then a key frame is asked for,
+    // so a config or frame of the one before, however late, is never drawn as this one.
+    // Waiting for a new picture's started (newPicture): nothing drawn meanwhile.
+    get waiting() { return waitStart; },
+    // Leaving: the keys and buttons the Mac has been sent down let go, then the picture stopped. By
+    // the socket while input waits for the direct link (what waits is dropped, not replayed: it
+    // never reached the Mac), else as anything goes.
+    finish() {
+      if (closed) return;
+      const out = held ? sendSocket : send;
+      for (const m of downs.values()) out(m);
+      downs.clear();
+      out({ t: 'stop' });
+    },
+    newPicture(resends = false) { try { decoder?.close(); } catch {} decoder = null;config = null;needKey = true;waitStart = true;whole = resends;heldConfig = null; },
+    pictureStarted() {
+      if (!waitStart) return;
+      waitStart = false;needKey = true;
+      // A Mac from before: its picture's config kept, and its first frame is a key frame (one
+      // dropped meanwhile is asked for by the next that is not).
+      // Told to the page (true) as the config would have been.
+      if (!whole) { const kept = heldConfig;heldConfig = null;if (kept) { config = kept;makeDecoder(); } return !!kept; }
+      heldConfig = null;askKey(true);
+      return false;
+    },
     get closed() { return closed; },
     close() { closed = true; clearInterval(echoTimer); try { pc?.close(); } catch {} try { ws.close(); } catch {} try { decoder?.close(); } catch {} },
   };
