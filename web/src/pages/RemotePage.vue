@@ -162,8 +162,9 @@
         </div>
         <button v-if="!isTouch && appMode === 'desktop' && !railAuto && headFolded && !dockOpen && !switcherOpen && !windowsOf" type="button" class="remote-rail-handle" :title="ct('展開側欄')" :aria-label="ct('展開側欄')" @click="toggleHead"><span></span></button>
         <!-- The Mac at its lock screen: its password asked here and typed into it. The Mac
-             is locked again when the viewer leaves. -->
-        <div v-if="macLocked && !unlockOpen" class="remote-locked" @pointerdown.stop>
+             is locked again when the viewer leaves. While a menu or the settings hang from the
+             bar, this is under them: it lay over their first items. -->
+        <div v-if="macLocked && !unlockOpen" class="remote-locked" :class="{under: menuOpen || settingsOpen || sizeOpen}" @pointerdown.stop>
           <f7-icon f7="lock_fill" :size="15"/><span>{{ ct('這台 Mac 已鎖定') }}</span>
           <button type="button" class="remote-locked-open" @click="unlockOpen = true">{{ ct('輸入密碼解鎖') }}</button>
         </div>
@@ -3387,6 +3388,7 @@ function keyUp(e) {
 .remote-btn.zoom {font-size:12px;font-weight:600;}
 .remote-canvas.hidden {visibility:hidden;}
 .remote-locked {position:fixed;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top) + 76px);z-index:25;display:flex;align-items:center;gap:8px;padding:6px 6px 6px 14px;border-radius:20px;background:rgba(255,159,10,.95);color:#000;font-size:14px;white-space:nowrap;}
+.remote-locked.under {z-index:1;}
 .remote-stage .remote-locked-open {width:auto;height:30px;margin:0;padding:0 12px;border:0;border-radius:15px;background:rgba(0,0,0,.8);color:#fff;font-size:13px;cursor:pointer;}
 .remote-unlock {position:fixed;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.55);}
 .remote-unlock-box {width:100%;max-width:340px;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;gap:10px;padding:22px 18px 16px;border-radius:16px;background:rgba(40,40,44,.98);color:#fff;text-align:center;}
