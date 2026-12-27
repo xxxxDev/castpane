@@ -60,9 +60,10 @@ export async function signInWithPasskey({ conditional = false, signal } = {}) {
 // The signed-in admin's own passkey in place of the password and code for an action
 // that asks for them again (server: adminPasskeyAgain). The answer to send, or null
 // when the account has no passkey.
-export async function passkeyAgain(startPath) {
+// alive: whether the one who asked still wants it; no passkey is asked for once it does not.
+export async function passkeyAgain(startPath, alive = () => true) {
   const { challenge, allow } = await api(startPath, { method: 'POST', body: '{}' });
-  if (!challenge) return null;
+  if (!challenge || !alive()) return null;
   return answerPasskeyAgain({ challenge, allow });
 }
 export async function answerPasskeyAgain({ challenge, allow }) {
