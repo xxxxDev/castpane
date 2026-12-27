@@ -23,6 +23,10 @@ public final class HostServer: @unchecked Sendable {
     private var current: Link?
     /// Connections still waiting for their hello.
     private var waiting: [ObjectIdentifier: Link] = [:]
+    /// Each connection's session, and the viewer's: a new viewer's session waits for the one
+    /// before to end (Session.follow).
+    private var sessions: [ObjectIdentifier: Session] = [:]
+    private var currentSession: Session?
     private let lock = NSLock()
 
     private var viewerChange: (@MainActor @Sendable (Bool) -> Void)?
@@ -83,12 +87,14 @@ public final class HostServer: @unchecked Sendable {
         let link = Link(fd: fd)
         let token = lock.withLock { self.token }
         let session = Session(link: link, token: token) { [weak self] in self?.promote(link) ?? false }
+        lock.withLock { sessions[ObjectIdentifier(link)] = session }
         session.begin()
         link.onClose = { [weak self] in
             session.end()
             guard let self else { return }
             let gone = self.lock.withLock { () -> Bool in
                 self.waiting[ObjectIdentifier(link)] = nil
+                self.sessions[ObjectIdentifier(link)] = nil
                 if self.current === link { self.current = nil; return true }
                 return false
             }
@@ -111,6 +117,9 @@ public final class HostServer: @unchecked Sendable {
             guard !link.isClosed, listener != nil else { return .none }
             let p = current
             current = link
+            let next = sessions[ObjectIdentifier(link)]
+            next?.follow(currentSession)
+            currentSession = next
             return .some(p)
         }
         guard let previous else { return false }

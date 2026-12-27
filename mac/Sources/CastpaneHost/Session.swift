@@ -170,6 +170,15 @@ actor Session {
     private nonisolated let token: String
     private nonisolated let onHello: @Sendable () -> Bool
     private nonisolated let trusted = OSAllocatedUnfairLock(initialState: false)
+    /// The viewer's session this one took over from (HostServer): nothing this one is asked is
+    /// done until that one's end has run (its window put back, its keys and buttons let go, the
+    /// Mac locked again where it was unlocked from there), so none of that lands on this one's.
+    private nonisolated let follows = OSAllocatedUnfairLock<Session?>(initialState: nil)
+    /// Set once this session's end has run.
+    private nonisolated let ended = OSAllocatedUnfairLock(initialState: false)
+    /// Longest wait for the session before to end: a start under way there takes up to about
+    /// 12.5 s (a window made its shape); past this the viewer is served anyway.
+    static let followLimit: TimeInterval = 20
     private nonisolated let events: AsyncStream<Event>
     private nonisolated let feed: AsyncStream<Event>.Continuation
     private nonisolated let video = VideoGate()
@@ -246,6 +255,19 @@ actor Session {
         feed.yield(.request(request))
     }
 
+    /// Set before its hello is answered: the session it takes over from.
+    nonisolated func follow(_ previous: Session?) { follows.withLock { $0 = previous } }
+
+    /// Whether this session's end has run.
+    nonisolated var hasEnded: Bool { ended.withLock { $0 } }
+
+    /// Waits (a little at a time) until this session's end has run, at most `limit` seconds.
+    nonisolated func waitEnded(limit: TimeInterval) async {
+        let until = Date().addingTimeInterval(limit)
+        while !hasEnded && Date() < until { try? await Task.sleep(nanoseconds: 20_000_000) }
+        if !hasEnded { Self.log.error("the session before had not ended in time; the next one goes on") }
+    }
+
     /// The connection ended: stop after whatever start is under way, on the session
     /// itself, so input is never let go of while a request still uses it.
     nonisolated func end() {
@@ -257,6 +279,11 @@ actor Session {
         for await event in events {
             switch event {
             case .hello:
+                // The viewer before's session ends first (its clean-up runs in its own order):
+                // what this one is asked waits behind it, as the stream keeps it.
+                if let previous = follows.withLock({ p -> Session? in defer { p = nil }; return p }) {
+                    await previous.waitEnded(limit: Self.followLimit)
+                }
                 link.send(json: Self.status())
                 if Wake.needed { Wake.display() }
                 watchWindows()
@@ -266,7 +293,11 @@ actor Session {
             case .end:
                 watcher?.cancel()
                 clipboardWatcher?.cancel()
-                queued { await self.unfit(); await self.stop(); await self.restore(); Self.relock() }
+                let ended = self.ended
+                queued {
+                    await self.unfit(); await self.stop(); await self.restore(); Self.relock()
+                    ended.withLock { $0 = true }
+                }
             }
         }
     }
@@ -415,7 +446,9 @@ actor Session {
          // before ends the session on a request it does not know).
          "windows": true,
          // raise is known here too (a page with a Mac from before opens the window instead).
-         "raise": true]
+         "raise": true,
+         // clipboard-get, clipboard-set and fit take a number `n`, given back in their answers.
+         "numbered": true]
     }
 
     private func route(_ request: Request) {
@@ -453,7 +486,7 @@ actor Session {
             let link = self.link
             if newWindow { Self.newWindow(link, bundle);break }
             Task { @MainActor in link.send(json: ["t": "launched", "bundle": bundle, "ok": Apps.launch(bundle)]) }
-        case let .fit(id, width, height): queued { await self.fit(CGWindowID(id), CGSize(width: width, height: height)) }
+        case let .fit(id, width, height, n): queued { await self.fit(CGWindowID(id), CGSize(width: width, height: height), n: n) }
         case .unfit: queued { await self.unfit() }
         case let .close(id): queued { await self.close(CGWindowID(id)) }
         case let .minimize(id): queued { await self.minimize(CGWindowID(id)) }
@@ -511,7 +544,7 @@ actor Session {
             noteLockedInput(); input.type(s); reportCaret()
         case let .unlock(password):
             queued { await self.unlock(password) }
-        case .clipboardGet:
+        case let .clipboardGet(n):
             let link = self.link
             Task { @MainActor in
                 var msg: [String: Any] = ["t": "clipboard"]
@@ -523,14 +556,15 @@ actor Session {
                 case .denied: msg["denied"] = true
                 }
                 if !JSONSerialization.isValidJSONObject(msg) { msg = ["t": "clipboard", "error": true] }
+                if n > 0 { msg["n"] = n }
                 link.send(json: msg)
             }
-        case let .clipboardSet(s):
+        case let .clipboardSet(s, n):
             let link = self.link
             Task { @MainActor in
                 Clipboard.write(s)
                 await self.clipboardWritten(NSPasteboard.general.changeCount)
-                link.send(json: ["t": "clipboard-set"])
+                link.send(json: n > 0 ? ["t": "clipboard-set", "n": n] : ["t": "clipboard-set"])
             }
         case .invalid(let t):
             if t == "start" { link.send(json: ["t": "error", "where": "start", "message": "invalid request"]) }
@@ -679,7 +713,9 @@ actor Session {
 
     /// Makes a window the device's shape, putting back one made so before. The page starts
     /// the window's picture again at its new size.
-    private func fit(_ id: CGWindowID, _ size: CGSize) async {
+    private func fit(_ id: CGWindowID, _ size: CGSize, n: Int = 0) async {
+        // The answer with the page's number for this ask, when it gave one.
+        let answer = { (fields: [String: Any]) -> [String: Any] in n > 0 ? fields.merging(["n": n]) { a, _ in a } : fields }
         var steps = Steps("fit")
         defer { steps.done() }
         if let f = fitted, f.id != id { await unfit() }
@@ -689,7 +725,7 @@ actor Session {
         steps.mark("list")
         guard let pid = content?.windows.first(where: { $0.windowID == id })?.owningApplication?.processID,
               pid != ProcessInfo.processInfo.processIdentifier else {
-            link.send(json: ["t": "fitted", "id": Int(id), "ok": false]); return
+            link.send(json: answer(["t": "fitted", "id": Int(id), "ok": false])); return
         }
         let again = fitted?.id == id ? fitted : nil
         // Brought to the front first, out of full screen and onto the desktop shown: a window
@@ -731,10 +767,10 @@ actor Session {
             return (again?.was ?? now, Fit.frame(w) ?? now)
         }
         steps.mark("resize (asked \(Int(size.width))x\(Int(size.height)), " + (result.map { "\(Int($0.1.width))x\(Int($0.1.height))" } ?? "no window") + ")")
-        guard let (before, after) = result else { link.send(json: ["t": "fitted", "id": Int(id), "ok": false]); return }
+        guard let (before, after) = result else { link.send(json: answer(["t": "fitted", "id": Int(id), "ok": false])); return }
         fitted = (id, pid, before, wasFull)
         windowFrame = nil; frameCheckedAt = 0
-        link.send(json: ["t": "fitted", "id": Int(id), "ok": true, "width": Int(after.width), "height": Int(after.height)])
+        link.send(json: answer(["t": "fitted", "id": Int(id), "ok": true, "width": Int(after.width), "height": Int(after.height)]))
     }
 
     /// Brought to the front and waited for until Accessibility can reach it: switching to

@@ -41,13 +41,15 @@ enum Request: Equatable, Sendable {
     case scroll(dx: Double, dy: Double, x: Double, y: Double)
     case key(code: String, down: Bool, mods: [String])
     case text(String)
-    case clipboardGet
-    case clipboardSet(String)
+    /// `n`: the page's number for the request (1…2³¹−1), given back in the answer so a late answer
+    /// is never taken for a later request's; 0 when the page gave none (a page from before).
+    case clipboardGet(n: Int = 0)
+    case clipboardSet(String, n: Int = 0)
     case apps
     case icons([String])
     case launch(String, newWindow: Bool = false)
     /// A window made `width` × `height` points (the device's shape); `unfit` puts it back.
-    case fit(id: Int, width: Int, height: Int)
+    case fit(id: Int, width: Int, height: Int, n: Int = 0)
     case unfit
     /// A window closed on the Mac, as its close button would (the switcher's swipe up).
     case close(id: Int)
@@ -72,6 +74,10 @@ enum Request: Equatable, Sendable {
 
     /// Display and window ids are 32-bit (CGDirectDisplayID, CGWindowID).
     static let ids = 0...Int(UInt32.max)
+
+    /// A request's number as the page gave it: a whole number 1…2³¹−1, or 0 when it is absent or
+    /// anything else (the answer then carries none).
+    static func number(_ v: Any?) -> Int { Field.exactInt(v, in: 1...Int(Int32.max)) ?? 0 }
 
     /// A bundle id as the page may name one: letters, digits, dots, dashes, underscores.
     static func bundleID(_ v: Any?) -> String? {
@@ -103,10 +109,10 @@ enum Request: Equatable, Sendable {
         case "stop": return .stop
         case "ack": return .ack
         case "key-frame": return .keyFrame
-        case "clipboard-get": return .clipboardGet
+        case "clipboard-get": return .clipboardGet(n: number(msg["n"]))
         case "clipboard-set":
             guard let s = msg["s"] as? String, !s.isEmpty, s.utf16.count <= Clipboard.maxLength else { return .invalid(t) }
-            return .clipboardSet(s)
+            return .clipboardSet(s, n: number(msg["n"]))
         case "apps": return .apps
         case "dock": return .dock
         case "dock-open":
@@ -149,7 +155,7 @@ enum Request: Equatable, Sendable {
         case "fit":
             guard let id = Field.exactInt(msg["id"], in: ids), let w = Field.clampedInt(msg["width"], 240...8000, default: 0),
                   let h = Field.clampedInt(msg["height"], 240...8000, default: 0), w > 0, h > 0 else { return .invalid(t) }
-            return .fit(id: id, width: w, height: h)
+            return .fit(id: id, width: w, height: h, n: number(msg["n"]))
         case "start":
             guard let kind = msg["kind"] as? String, kind == "display" || kind == "window",
                   let id = Field.exactInt(msg["id"], in: ids),
