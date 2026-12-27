@@ -182,6 +182,15 @@ actor Session {
     /// (`error`, where `hello`, `busy`) and closed, to try again, rather than served while the one
     /// before is still putting things back.
     static let followLimit: TimeInterval = 20
+    /// While this session ends: the step its clean-up is at, and when its connection ended. The
+    /// step goes to the log and the seconds to a viewer refused meanwhile: no window's name,
+    /// nothing of what was shown.
+    private nonisolated let ending = OSAllocatedUnfairLock<(step: String, since: Date)?>(initialState: nil)
+    /// Longest the keys and buttons a viewer left held, and the Mac it unlocked, wait for a
+    /// clean-up that does not come back: past this they are let go of, nothing more of its
+    /// picture is sent and the Mac is locked again, without the steps before them (`letGo`). The
+    /// session has not ended by that: a viewer after it is still refused.
+    static let letGoLimit: TimeInterval = 20
     /// Whether this session was ever served (its hello answered with the status): one that was
     /// not does nothing it is asked and has nothing to put back when it ends.
     private var served = false
@@ -285,6 +294,41 @@ actor Session {
         }
     }
 
+    /// The clean-up a viewer after this one is kept waiting by (this session's, or that of the
+    /// oldest before it that has not ended): the step it is at, and the whole seconds since that
+    /// viewer's connection ended. Nil once all of them have ended.
+    nonisolated var cleanUp: (step: String, seconds: Int)? {
+        var at: Session? = self, oldest: Session?
+        while let s = at {
+            if !s.ended.withLock({ $0 }) { oldest = s }
+            at = s.follows.withLock { $0 }
+        }
+        guard let oldest else { return nil }
+        guard let e = oldest.ending.withLock({ $0 }) else { return ("serving", 0) }
+        return (e.step, max(0, Int(Date().timeIntervalSince(e.since))))
+    }
+
+    /// What must not wait for a clean-up that is stuck, done now (by `letGoLimit`, or as Castpane
+    /// stops): nothing more of the picture is sent, every key and button is let go of, and the
+    /// Mac is locked again if it was unlocked from Remote. The clean-up does each again in its
+    /// turn if it gets there, to no effect. Nothing here ends the session.
+    func letGo(stopping: Bool = false) {
+        guard served, !ended.withLock({ $0 }), let e = ending.withLock({ $0 }) else { return }
+        if !stopping { Self.log.error("the clean-up after a viewer is still at \(e.step, privacy: .public) after \(Int(Date().timeIntervalSince(e.since)), privacy: .public) s: its keys and buttons are let go of and the Mac locked again without waiting") }
+        video.replace(with: nil)?.invalidate()
+        input.releaseAll(at: target.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY) })
+        Self.relock()
+    }
+
+    /// As Castpane stops: every session still ending lets go at once (`letGo`).
+    nonisolated func letGoAll() {
+        var at: Session? = self
+        while let s = at {
+            if !s.ended.withLock({ $0 }) { Task { await s.letGo(stopping: true) } }
+            at = s.follows.withLock { $0 }
+        }
+    }
+
     /// Waits (a little at a time) until this session has ended, at most `limit` seconds, and no
     /// longer than `givenUp` says (the one waiting has gone): whether it has ended.
     nonisolated func waitEnded(limit: TimeInterval, unless givenUp: @Sendable () -> Bool = { false }) async -> Bool {
@@ -296,6 +340,7 @@ actor Session {
     /// The connection ended: stop after whatever start is under way, on the session
     /// itself, so input is never let go of while a request still uses it.
     nonisolated func end() {
+        ending.withLock { if $0 == nil { $0 = ("waiting", Date()) } }
         feed.yield(.end)
         feed.finish()
     }
@@ -312,8 +357,13 @@ actor Session {
                     let link = self.link
                     let over = await previous.waitEnded(limit: Self.followLimit, unless: { link.isClosed })
                     if !over && !link.isClosed {
-                        Self.log.error("the session before had not ended in time; this one is told to try again")
-                        link.close(after: ["t": "error", "where": "hello", "message": "busy"])
+                        // With how long that clean-up has been going: the page tells a wait from
+                        // one that is stuck, and says what to do then.
+                        let held = previous.cleanUp
+                        Self.log.error("the session before had not ended in time (its clean-up at \(held?.step ?? "none", privacy: .public) for \(held?.seconds ?? 0, privacy: .public) s); this one is told to try again")
+                        var busy: [String: Any] = ["t": "error", "where": "hello", "message": "busy"]
+                        if let held { busy["for"] = held.seconds }
+                        link.close(after: busy)
                     }
                     if !over || link.isClosed { continue }
                 }
@@ -331,8 +381,19 @@ actor Session {
                 // Never served: it moved no window, held no key and unlocked nothing. What is
                 // to be put back or locked again is the session before's to do, not this one's.
                 guard served else { ended.withLock { $0 = true }; continue }
+                let ending = self.ending
+                let step: @Sendable (String) -> Void = { name in ending.withLock { $0?.step = name } }
+                // A step that does not come back (a window that will not move, a picture that
+                // will not stop) must not keep the keys held and the Mac unlocked with it.
+                let guardian = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(Self.letGoLimit * 1_000_000_000))
+                    if !Task.isCancelled { await self?.letGo() }
+                }
                 queued {
-                    await self.unfit(); await self.stop(); await self.restore(); Self.relock()
+                    step("windows"); await self.unfit()
+                    step("picture"); await self.stop()
+                    step("restore"); await self.restore()
+                    step("lock"); guardian.cancel(); Self.relock()
                     ended.withLock { $0 = true }
                 }
             }

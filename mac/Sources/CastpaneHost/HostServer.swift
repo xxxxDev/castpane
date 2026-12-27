@@ -28,6 +28,13 @@ public final class HostServer: @unchecked Sendable {
     /// (Session.follow), and is not served until they have.
     private var sessions: [ObjectIdentifier: Session] = [:]
     private var currentSession: Session?
+    /// Each connection's place in the order they were accepted in, and the place of the newest
+    /// one ever made the viewer: the viewer is the newest connection, not the one whose hello
+    /// happened to be read last. One accepted before a viewer, its hello read only after, is
+    /// already replaced by it and never takes its place.
+    private var places: [ObjectIdentifier: Int] = [:]
+    private var accepted = 0
+    private var newestViewer = 0
     private let lock = NSLock()
 
     private var viewerChange: (@MainActor @Sendable (Bool) -> Void)?
@@ -66,6 +73,8 @@ public final class HostServer: @unchecked Sendable {
         let l = lock.withLock { () -> Listener? in defer { listener = nil }; return listener }
         l?.stop()
         closeAll()
+        // A viewer's clean-up that is stuck does not keep its keys held past Castpane stopping.
+        lock.withLock { currentSession }?.letGoAll()
         Session.relock()
     }
 
@@ -88,7 +97,11 @@ public final class HostServer: @unchecked Sendable {
         let link = Link(fd: fd)
         let token = lock.withLock { self.token }
         let session = Session(link: link, token: token) { [weak self] in self?.promote(link) ?? false }
-        lock.withLock { sessions[ObjectIdentifier(link)] = session }
+        lock.withLock {
+            sessions[ObjectIdentifier(link)] = session
+            accepted += 1
+            places[ObjectIdentifier(link)] = accepted
+        }
         session.begin()
         link.onClose = { [weak self] in
             session.end()
@@ -96,6 +109,7 @@ public final class HostServer: @unchecked Sendable {
             let gone = self.lock.withLock { () -> Bool in
                 self.waiting[ObjectIdentifier(link)] = nil
                 self.sessions[ObjectIdentifier(link)] = nil
+                self.places[ObjectIdentifier(link)] = nil
                 if self.current === link { self.current = nil; return true }
                 return false
             }
@@ -114,8 +128,9 @@ public final class HostServer: @unchecked Sendable {
         let previous = lock.withLock { () -> Link?? in
             waiting[ObjectIdentifier(link)] = nil
             // Closed while its hello was handled, or sharing stopped meanwhile: it never
-            // becomes the viewer.
-            guard !link.isClosed, listener != nil else { return .none }
+            // becomes the viewer. Nor does one a newer connection has already replaced.
+            guard !link.isClosed, listener != nil, let place = places[ObjectIdentifier(link)], place > newestViewer else { return .none }
+            newestViewer = place
             let p = current
             current = link
             let next = sessions[ObjectIdentifier(link)]

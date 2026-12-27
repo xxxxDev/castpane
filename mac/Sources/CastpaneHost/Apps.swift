@@ -183,13 +183,28 @@ enum Apps {
     /// The Trash's window title in the Finder, in the Finder's own words for this user's
     /// language (its folder's name is always "Trash"); nil when the Finder does not say.
     nonisolated static let trashTitle: String? = trashTitle(languages: Locale.preferredLanguages)
-    nonisolated static func trashTitle(languages: [String]) -> String? {
-        guard let finder = Bundle(path: "/System/Library/CoreServices/Finder.app"),
-              let language = Bundle.preferredLocalizations(from: finder.localizations, forPreferences: languages).first,
-              let file = finder.url(forResource: "Localizable", withExtension: "strings", subdirectory: nil, localization: language),
-              let words = NSDictionary(contentsOf: file), let title = words["Trash"] as? String,
-              !title.isEmpty, title.utf16.count <= 100 else { return nil }
-        return title
+    /// The Finder keeps the word in one of two ways: under the key "Trash" of its
+    /// Localizable.strings (up to macOS 26), or, since macOS 27, in LocalizableMerged.strings
+    /// under keys that say nothing; there it is the word of the entries whose English is
+    /// "Trash", when they all agree on it. `finder`: the Finder's bundle (another in the tests).
+    nonisolated static func trashTitle(languages: [String], finder path: String = "/System/Library/CoreServices/Finder.app") -> String? {
+        guard let finder = Bundle(path: path),
+              let language = Bundle.preferredLocalizations(from: finder.localizations, forPreferences: languages).first else { return nil }
+        func words(_ file: String, _ localization: String) -> [String: Any]? {
+            guard let url = finder.url(forResource: file, withExtension: "strings", subdirectory: nil, localization: localization) else { return nil }
+            return NSDictionary(contentsOf: url) as? [String: Any]
+        }
+        func title(_ value: Any?) -> String? {
+            guard let title = value as? String, !title.isEmpty, title.utf16.count <= 100 else { return nil }
+            return title
+        }
+        if let named = title(words("Localizable", language)?["Trash"]) { return named }
+        guard let english = words("LocalizableMerged", "en"), let merged = words("LocalizableMerged", language) else { return nil }
+        let keys = english.filter { $0.value as? String == "Trash" }.map(\.key)
+        let said = Set(keys.map { title(merged[$0]) })
+        // No such entry, one of them without a word here, or two words for it: not said.
+        guard said.count == 1, let only = said.first else { return nil }
+        return only
     }
 
     /// Opens the Trash in the Finder.
