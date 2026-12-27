@@ -176,7 +176,7 @@
         </div>
         <!-- The home: the Mac's Dock kept open at its left, under the bar, its open apps beside it. -->
         <!-- CastpaneOS: on a computer, the Mac's windows as windows of this page (components/CastpaneDesk.vue). -->
-        <CastpaneDesk v-if="appMode === 'os'" @app-menu="openDockMenu" ref="deskRef" :back="deskBackFor" @lost="deskLost" :name="machineName" :stats="stats" :machine="machineId" :windows="orderedWindows" :icons="icons" :dock-apps="dockShown" :snaps="snaps" :others="dockOthers" :trash="dockTrash" @other="openDockOther" @trash="openDockTrash" @live="osFocus" @home="goHome" @all="osAllOpen = true;askIcons(true)" @desktop="goDesktop" @open="openWindow" @app="openApp" @close-window="closeWindow" @minimize="minimizeWindow"/>
+        <CastpaneDesk v-if="appMode === 'os'" @app-menu="openDockMenu" ref="deskRef" :back="deskBackFor" :hint="deskHint" @lost="deskLost" :name="machineName" :stats="stats" :machine="machineId" :windows="orderedWindows" :icons="icons" :dock-apps="dockShown" :snaps="snaps" :others="dockOthers" :trash="dockTrash" @other="openDockOther" @trash="openDockTrash" @live="osFocus" @home="goHome" @all="osAllOpen = true;askIcons(true)" @desktop="goDesktop" @open="openWindow" @app="openApp" @close-window="closeWindow" @minimize="minimizeWindow"/>
         <!-- A Dock app's menu (right click), over everything. -->
         <div v-if="dockMenu" class="remote-dock-menu-layer" @pointerdown.self="dockMenu = null" @contextmenu.prevent="$event.pointerType && $event.pointerType !== 'mouse' ? null : (dockMenu = null)">
           <div class="remote-home-menu remote-dock-menu" :style="{left: dockMenu.x + 'px', top: dockMenu.y + 'px'}">
@@ -583,7 +583,7 @@ let linkOpen = false;
 let numbersSeen = false;
 function wayChanged(lost = false) {
   if (lost) return remake();
-  macNumbered = false;macWideShots = false;numbersSeen = false;
+  macNumbered = false;macWideShots = false;numbersSeen = false;macStarts = false;
   link?.send({ t: 'status' });
 }
 // The direct link went. What was on its way by it (a start, a size, a paste, their answers) may
@@ -610,9 +610,16 @@ function remake() {
   toast(ct('直連中斷，已經改走伺服器重新連線。'));
 }
 // "Try again" on a start never answered: connected again, on the same Mac, to the same choice.
+// On a picture the Mac turned to another by itself (takenOver): the one wanted is asked for again
+// on this connection, which still answers.
 function retryStart() {
-  startStuck.value = false;
+  const here = takenOver;
+  startStuck.value = false;takenOver = false;
   if (!streaming.value || !lastMachine || !link) return;
+  if (here) {
+    if (wanted && !startsOut.length) { notice.value = '';reaskedAt = Date.now();show(items.value.find((x) => sameTarget(x, wanted)) || wanted); }
+    return;
+  }
   const m = lastMachine, back = backOf();
   disconnect();connect(m, false, back, false, true);
 }
@@ -642,7 +649,7 @@ async function connect(m, retried = false, back = null, fresh = retried, again =
   // the code) and seen again since, nothing else chosen: their sign-in goes on to this Mac.
   if (!pass && earned && gen === connectGen && !gone && document.visibilityState === 'visible') { connect(m, retried, back, false, again);return; }
   if (!pass || !alive()) return;
-  resumeItem = back?.item || null;resumeMode = back?.mode || null;resumeSince = back?.since || Date.now();pickByHand = !!back?.dropped;resumeNone = !!back?.none;
+  resumeItem = back?.item || null;resumeMode = back?.mode || null;resumeSince = back?.since || Date.now();pickByHand = !!back?.dropped;lostHow = lostWhy(back?.dropped);resumeNone = !!back?.none;
   streaming.value = true;listed.value = false;listAsked = 0;fitOnce.clear();macLocked.value = false;unlockOpen.value = false;unlockBusy.value = false;unlockError.value = '';hasPicture.value = false;notice.value = pickByHand ? ct('原本的視窗已經不在了，請從清單另選一個。') : '';permission.value = '';items.value = [];current.value = null;stats.rtt = 0;stats.direct = false;
   startApps(m);
   await nextTick();
@@ -699,7 +706,7 @@ function onMessage(msg, stale = false) {
     macRaise.value = msg.raise === true;
     // Requests numbered and the numbers given back (clipboard, fit): a Mac from before has none.
     // Learned from the way in use: one from before it opened is not this way's.
-    if (!stale) { macNumbered = msg.numbered === true;macWideShots = msg.wideShots === true; }
+    if (!stale) { macNumbered = msg.numbered === true;macWideShots = msg.wideShots === true;macStarts = msg.startNumbered === true; }
     if (macWindows.value) link?.send({ t: 'dock' });
     const missing = [!msg.screen && ct('螢幕與系統錄音'), !msg.accessibility && ct('輔助使用')].filter(Boolean);
     permission.value = missing.join('、');
@@ -807,6 +814,11 @@ function onMessage(msg, stale = false) {
     // Said, and the list asked for: the desk lets go of a window the list no longer has, and its
     // next window comes in front. Kept until then: a started of it, still coming, shows it.
     hasPicture.value = false;notice.value = ct('這個視窗已經關閉');list();
+  } else if (msg.t === 'error' && msg.where === 'hello' && msg.message === 'busy') {
+    // The Mac is still putting things back after the viewer before (its windows, its keys, its
+    // lock) and did not take this one: said on the list of Macs, where the connection closing
+    // next leaves the page, to be tried again by hand.
+    error.value = ct('這台 Mac 還在結束上一次的連線，請稍等一下再連一次。');
   } else if (msg.t === 'error') {
     notice.value = msg.message === 'not-running' ? ct('Castpane 沒有在執行') : msg.where === 'host' ? ct('Castpane 沒有回應，請稍後再試') : msg.message === 'gone' ? ct('這個視窗已經關閉') : msg.message;
     if (msg.where === 'list') listAsked = 0;
@@ -854,7 +866,7 @@ function pictureDrawn() {
 // A start's error said (true), or let go (false: a start since overtaken). The Mac's "gone" for
 // the start wanted now: the window is not gone back to when the connection is made again.
 function startError(msg) {
-  const f = startFailed();
+  const f = startFailed(msg);
   if (f.mine && msg.message === 'gone') goneTarget = wanted && { kind: wanted.kind, id: wanted.id };
   return f.said;
 }
@@ -906,6 +918,12 @@ function list() {
 // Starts. The Mac answers each start once (started, or an error where 'start'), in the order it
 // got them; a started names what it started, an error does not. The Mac also starts a picture
 // again by itself (its window's cut changed, its display's size) with a started of its own.
+// A Mac that numbers starts (its status says startNumbered) is sent a number with each (sn), gives it
+// back in the answer, and says `own` on what it started by itself: an answer is then the start's
+// of that number and no other's, and an own one is never an answer (the same window started again
+// by the Mac while a start of it is on its way does not take that start's place, nor is that
+// start's error then charged to the one chosen next). A Mac from before, or a way that drops the
+// numbers, is paired as before: by the order, and by what a started names.
 // startsOut: the starts sent on this connection whose answer has not come, oldest first. One not
 // answered in START_LATE stays there (its answer still comes in its turn: a Mac busy making a
 // window its shape takes a while), and only then may the next go. An answer is the oldest's, and
@@ -920,19 +938,26 @@ function list() {
 const START_LATE = 10000;
 // startsLate: the last sent is past START_LATE (its answer still awaited): the next goes at once.
 let startsOut = [], nextStart = null, wanted = null, startTimer = 0, startsLate = false;
+// macStarts: the Mac numbers starts, learned on the way in use as macNumbered is. startNo: the
+// last number given (never one again on this page, so an answer of a connection before is nobody's).
+let macStarts = false, startNo = 0;
 const startStuck = ref(false);
+// takenOver: startStuck said for a picture the Mac turned to another by itself (startedOther),
+// not for a start never answered: "Try again" asks on this connection (retryStart).
+let takenOver = false;
+const unstick = () => { if (startStuck.value) { startStuck.value = false;notice.value = ''; } takenOver = false; };
 const sameTarget = (a, b) => !!a && !!b && a.kind === b.kind && a.id === b.id;
 function sendStart(msg) {
-  const entry = { kind: msg.kind, id: msg.id };
+  const entry = { kind: msg.kind, id: msg.id, n: macStarts ? ++startNo : 0 };
   startsOut.push(entry);clearTimeout(startTimer);startsLate = false;
-  if (startStuck.value) { startStuck.value = false;notice.value = ''; }
+  unstick();
   startTimer = setTimeout(() => {
     if (nextStart) { const m = nextStart;nextStart = null;sendStart(m);return; }
     startsLate = true;
     // The one wanted now still unanswered: said, rather than "switching" for ever.
     if (startsOut.at(-1) === entry && sameTarget(entry, wanted)) { startStuck.value = true;notice.value = ct('Mac 還沒回應這次切換。可以再等一下，或按「重試」重新連線。'); }
   }, START_LATE);
-  link?.send(msg);
+  link?.send(entry.n ? { ...msg, sn: entry.n } : msg);
 }
 // The oldest on its way answered: taken off, and the next goes if one waits and none is left on
 // its way. { e: the start answered (null: none was on its way), last: it was the last sent }.
@@ -941,35 +966,64 @@ function startAnswer() {
   if (!e) return { e: null, last: true };
   if (startsOut.length) return { e, last: false };
   clearTimeout(startTimer);startsLate = false;
-  if (startStuck.value) { startStuck.value = false;notice.value = ''; }
+  unstick();
   if (nextStart) { const m = nextStart;nextStart = null;sendStart(m);return { e, last: false }; }
   return { e, last: true };
+}
+// Whose a started, or a start's error (failed), is.
+// With a number: that start's, taken off with any sent before it (their answers, if they still
+// come, are then nobody's); a number of no start on its way is nobody's (null: nothing is done).
+// Said to be the Mac's own: not an answer ({ e: null }).
+// With neither: as a Mac from before answers. A started of another picture than the oldest's on
+// its way is the Mac's own; anything else is the oldest's. On the answer of a numbered start it
+// also says the numbers are dropped on this way: none are sent until the Mac says so on it again.
+function startTaken(msg, failed) {
+  const n = Number.isInteger(msg.sn) && msg.sn > 0 ? msg.sn : 0;
+  if (n) {
+    const i = startsOut.findIndex((x) => x.n === n);
+    if (i < 0) return null;
+    startsOut.splice(0, i);
+    return startAnswer();
+  }
+  if (msg.own === true) return { e: null, last: false };
+  if (startsOut[0]?.n) macStarts = false;
+  if (!failed && startsOut.length && !sameTarget(startsOut[0], msg)) return { e: null, last: false };
+  return startAnswer();
 }
 // A started: true when it is to be shown (the last start's answer, of what is wanted now; or,
 // nothing on its way, the Mac's own start again of what is wanted).
 function startAnswered(msg) {
-  if (startsOut.length && !sameTarget(startsOut[0], msg)) { startedOther(msg);return false; }
-  const { e, last } = startAnswer();
-  if (e) return last && sameTarget(msg, wanted);
-  if (sameTarget(msg, wanted)) return true;
+  const a = startTaken(msg, false);
+  if (!a) return false;
+  if (a.e) return a.last && sameTarget(msg, wanted);
+  if (!startsOut.length && sameTarget(msg, wanted)) { unstick();return true; }
   startedOther(msg);
   return false;
 }
-// An error of a start: the oldest on its way's. { said: it is to be said (the last sent, and
-// what is wanted now; or none on its way and something wanted), mine: it was that start's own }.
-function startFailed() {
-  const { e, last } = startAnswer();
-  if (e) return { said: last && sameTarget(e, wanted), mine: last && sameTarget(e, wanted) };
-  return { said: !!wanted, mine: false };
+// An error of a start. { said: it is to be said (its start was the last sent, and what is wanted
+// now; or it is no start's on its way, none is, and something is wanted), mine: it was that
+// start's own }. The Mac's own start again failing while a start is on its way says nothing: that
+// start's own answer follows.
+function startFailed(msg) {
+  const a = startTaken(msg, true);
+  if (!a) return { said: false, mine: false };
+  if (a.e) { const now = a.last && sameTarget(a.e, wanted);return { said: now, mine: now }; }
+  return { said: !startsOut.length && !!wanted, mine: false };
 }
 // The Mac started a picture other than the one wanted, by itself (a display started again after
 // its size changed, late): its frames are not drawn as the one wanted. Nothing else on its way,
-// the one wanted is asked for again (once in a while at most, never in a loop).
+// the one wanted is asked for again (once in a while at most, never in a loop). Again within that
+// while: not asked by itself a second time, but said, with "Try again" to ask for it by hand
+// (the picture would else stay hidden with nothing said). One the Mac said is gone is not asked for.
 let reaskedAt = -Infinity;
 function startedOther(msg) {
   if (!wanted || sameTarget(msg, wanted)) return;
   if (!link?.waiting) { link?.newPicture?.(macWindows.value);hasPicture.value = false; }
-  if (startsOut.length || nextStart || Date.now() - reaskedAt < 30000) return;
+  if (startsOut.length || nextStart || sameTarget(wanted, goneTarget)) return;
+  if (Date.now() - reaskedAt < 30000) {
+    takenOver = true;startStuck.value = true;notice.value = ct('Mac 把畫面換成別的了。按「重試」回到你選的畫面。');
+    return;
+  }
   reaskedAt = Date.now();
   show(items.value.find((x) => sameTarget(x, wanted)) || wanted);
 }
@@ -981,7 +1035,11 @@ function choose(t) {
   // A start waiting for its turn of something chosen before: not sent at all now (44 chosen while
   // 43 waited behind 42: 43 is not started between them).
   if (!sameTarget(t, nextStart)) nextStart = null;
-  if (other || !t) link?.newPicture?.(macWindows.value);
+  if (other || !t) {
+    link?.newPicture?.(macWindows.value);
+    // Said of the choice before (the Mac had turned its picture to another): not of this one.
+    if (takenOver) unstick();
+  }
 }
 function show(w) {
   // What is started is the latest choice (a picture picked from the list, too). Started again
@@ -1031,13 +1089,13 @@ function saveShot() {
 function endOps() {
   pick++;chosenRef.value = null;linkOpen = false;
   clipPending?.settle('closed');clipOut = [];clipDialog?.close?.();clipDialog = null;
-  macNumbered = false;macWideShots = false;numbersSeen = false;
+  macNumbered = false;macWideShots = false;numbersSeen = false;macStarts = false;
   endGesture();composing = null;macCopied = false;macPasted = 0;
   // What was typed or held for this connection: none of it reaches the next (a key let go on
   // another Mac, a draft sent there).
   held.clear();sentDown.clear();compose.value = false;composeText.value = '';
   fitWait?.cancel();fitOut = [];fitUnsure.clear();
-  clearTimeout(startTimer);startsOut = [];startsLate = false;nextStart = null;wanted = null;startStuck.value = false;goneTarget = null;pictureWatch = null;
+  clearTimeout(startTimer);startsOut = [];startsLate = false;nextStart = null;wanted = null;startStuck.value = false;takenOver = false;goneTarget = null;pictureWatch = null;
   clearTimeout(fitTimer);clearTimeout(noPicture);clearTimeout(osFitTimer);
   stopLaunch();
 }
@@ -1664,7 +1722,7 @@ let goneTarget = null;
 // given up on stays given up on (picked by hand): connecting again, by a hide or the direct link,
 // never turns it into a first opening (the whole screen, the top window of the desk).
 const backOf = () => {
-  if (appMode.value === 'os' && deskBack.value) { const b = deskBack.value;return b.none ? { item: null, mode: 'os', dropped: !!b.lost, none: true } : { item: { ...b.item }, mode: 'os', since: b.since }; }
+  if (appMode.value === 'os' && deskBack.value) { const b = deskBack.value;return b.none ? { item: null, mode: 'os', dropped: b.lost || false, none: true } : { item: { ...b.item }, mode: 'os', since: b.since }; }
   if (resumeItem) return { item: { ...resumeItem }, mode: appMode.value, since: resumeSince };
   if (pickByHand) return { item: null, mode: appMode.value, dropped: true };
   const item = resumeTarget();
@@ -1685,20 +1743,37 @@ const sameItem = (x, t) => sameTarget(x, t) && (!t.bundle || !x.bundle || x.bund
 // place; after that, chosen by hand.
 const RESUME_WAIT = 60 * 1000;
 let resumeSince = 0, pickByHand = false, resumeNone = false;
+// How the desk's window was given up on, kept across connections with pickByHand: 'dock' (back,
+// but in the Mac's Dock), 'unplaced' (back, but no longer placed on the desk), else true.
+let lostHow = true;
+const lostWhy = (v) => (v === 'dock' || v === 'unplaced' ? v : true);
 // CastpaneOS's desk gone back to: the window that was in front ({ item, since }: that one only,
-// its app the same, within RESUME_WAIT), or none ({ none }: nothing in front, or given up on).
-// Null when the desk is opened by hand: its top window comes in front as usual.
+// its app the same, within RESUME_WAIT), or none ({ none }: nothing in front, or given up on:
+// lost, with how). Null when the desk is opened by hand: its top window comes in front as usual.
 const deskBack = ref(null);
 const deskBackFor = computed(() => {
   const b = deskBack.value;
   if (!b) return null;
   return b.none ? { none: true } : { id: b.item.id, bundle: b.item.bundle || '', until: b.since + RESUME_WAIT };
 });
-// The desk did not get its window back (gone, another app's now, or not in time): chosen by hand.
-function deskLost() {
-  deskBack.value = { none: true, lost: true };
-  notice.value = ct('原本的視窗已經不在了，請從清單另選一個。');
+// The desk did not get its window back (gone, another app's now, not in time; or back but in the
+// Mac's Dock, or no longer placed on the desk, where it is not brought out or placed by itself):
+// chosen by hand from now on.
+function deskLost(how) {
+  deskBack.value = { none: true, lost: lostWhy(how) };
 }
+// Said on the desk itself, which has no picture's area to say it in while no window is in front:
+// that the window gone back to is being looked for (another may be picked meanwhile), and, given
+// up on, what to do next. Gone once a window is put in front by hand, or the desk is left. None
+// when the desk was opened by hand, or left with no window in front on purpose.
+const deskHint = computed(() => {
+  const b = deskBack.value;
+  if (appMode.value !== 'os' || !b) return '';
+  if (!b.none) return ct('正在找原本的視窗…也可以直接點其他視窗。');
+  if (b.lost === 'dock') return ct('原本的視窗縮到 Dock 裡了。點 Dock 裡它的縮圖可以拿出來，或直接點其他視窗。');
+  if (b.lost === 'unplaced') return ct('原本的視窗不在桌面上了。點 Dock 裡它的 App 可以放回來，或直接點其他視窗。');
+  return b.lost ? ct('原本的視窗已經不在了。請點其他視窗，或從 Dock 打開 App。') : '';
+});
 const stillPicked = (p) => !!p && p.n === pick && !!link && p.link === link;
 // The window chosen last, if it is a window the Mac lists; else the one shown. The menu shows it
 // and its settings change it, one and the same app.
@@ -1764,9 +1839,11 @@ function startApps(m) {
   const backToOs = resumeMode === 'os' && osAvailable.value;
   appMode.value = resumeMode !== 'desktop' ? 'home' : 'desktop';resumeMode = null;
   if (backToOs) {
-    const b = resumeItem ? { item: resumeItem, since: resumeSince } : resumeNone || pickByHand ? { none: true, lost: pickByHand } : null;
+    const b = resumeItem ? { item: resumeItem, since: resumeSince } : resumeNone || pickByHand ? { none: true, lost: pickByHand && lostHow } : null;
     resumeItem = null;
-    nextTick(() => { goOs();deskBack.value = b;if (b?.lost) notice.value = ct('原本的視窗已經不在了，請從清單另選一個。'); });
+    // Given up on: said on the desk (deskHint), not in the picture's area, which is out of sight
+    // with no window in front.
+    nextTick(() => { goOs();deskBack.value = b;if (b?.lost) notice.value = ''; });
   }
   apps.value = [];launching.value = '';switcherOpen.value = false;iconsAsked = new Set();iconsAll = false;
   for (const k of Object.keys(icons)) delete icons[k];

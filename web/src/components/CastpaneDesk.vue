@@ -34,6 +34,9 @@
       <template v-if="!o.max"><div v-for="e in EDGES" :key="e" :class="['cp-win-edge', 'cp-edge-' + e, {'cp-win-grip': e === 'se'}]" @pointerdown.stop="resizeStart($event, o, e)"></div></template>
     </div>
     <div v-if="!shown.length" class="cp-desk-empty">{{ ct('從左側的 Dock 打開 App，視窗會出現在這裡，可以拖動和縮放。') }}</div>
+    <!-- What the page says of the window gone back to (looked for, or given up on and what to do
+         next): under the bar, over the windows, never in the way of a click. -->
+    <div v-if="hint" class="cp-desk-hint" role="status">{{ hint }}</div>
     <!-- The Mac's Dock at the left, as on the Remote home: its apps (a dot beside those running); a tap brings up the app's window here. -->
     <div class="cp-dock" role="toolbar" :aria-label="ct('Dock')">
       <button v-for="a in dockApps" :key="a.bundle" type="button" class="cp-dock-app" :class="{running: a.running}" :data-bundle="a.bundle" :title="a.name" :aria-label="a.name" @click="held ? (held = false) : pick(a)" @contextmenu.prevent="dockContext($event, a)" @pointerdown="holdDown($event, a)" @pointermove="holdMove" @pointerup="holdEnd" @pointercancel="holdEnd">
@@ -56,7 +59,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { ct } from '../js/text.js';
-const props = defineProps({ name: { type: String, default: '' }, machine: { type: String, default: '' }, windows: { type: Array, default: () => [] }, icons: { type: Object, default: () => ({}) }, dockApps: { type: Array, default: () => [] }, others: { type: Array, default: () => [] }, trash: { type: Boolean, default: false }, snaps: { type: Object, default: () => ({}) }, stats: { type: Object, default: () => ({}) }, back: { type: Object, default: null } });
+const props = defineProps({ name: { type: String, default: '' }, machine: { type: String, default: '' }, windows: { type: Array, default: () => [] }, icons: { type: Object, default: () => ({}) }, dockApps: { type: Array, default: () => [] }, others: { type: Array, default: () => [] }, trash: { type: Boolean, default: false }, snaps: { type: Object, default: () => ({}) }, stats: { type: Object, default: () => ({}) }, back: { type: Object, default: null }, hint: { type: String, default: '' } });
 const emit = defineEmits(['home', 'all', 'desktop', 'open', 'app', 'closeWindow', 'minimize', 'live', 'other', 'trash', 'appMenu', 'lost']);
 const deskEl = ref(null), focused = ref(null);
 // The desk's bar, as tall as the Remote home's (no window goes under it).
@@ -93,21 +96,40 @@ let entered = false;
 // Gone back to (the page connecting again, `back`): only the window that was in front, its app
 // the same and in time, else none (the page asks for one by hand: lost); with none in front
 // before, none now. A window put in front by hand is as ever.
-watch(shown, (l) => {
-  if (entered || !l.length) return;
-  const b = props.back;
+// Back in time but in the Mac's Dock, or no longer placed here: not brought out or placed by
+// itself; given up on too, the page told which ('dock', 'unplaced') so it can say the way to it.
+// The time limit ends the wait whatever the lists say (none may come, or none with a window to
+// show): a timer of its own.
+let backTimer = 0;
+function enter() {
+  if (entered) return;
+  const b = props.back, l = shown.value;
   if (b) {
     if (b.none) { entered = true;return; }
-    const w = byId.value.get(b.id), late = Date.now() >= b.until;
-    if (w && !late && !(b.bundle && w.bundle && w.bundle !== b.bundle)) { entered = true;if (focused.value === null && l.some((o) => o.id === b.id)) focused.value = b.id;return; }
-    if (w || late) { entered = true;emit('lost'); }
+    const w = byId.value.get(b.id);
+    if (Date.now() >= b.until || (w && b.bundle && w.bundle && w.bundle !== b.bundle)) { entered = true;emit('lost', 'gone');return; }
+    if (!w) return;
+    entered = true;
+    if (isMin(w)) emit('lost', 'dock');
+    else if (!l.some((o) => o.id === b.id)) emit('lost', 'unplaced');
+    else if (focused.value === null) focused.value = b.id;
     return;
   }
+  if (!l.length) return;
   const top = placed.value.reduce((a, b) => (!a || (b.z || 0) > (a.z || 0) ? b : a), null);
   if (top && !byId.value.get(top.id) && Date.now() - since < MISSING_FOR) return;
   entered = true;
   if (focused.value === null) focused.value = l.reduce((a, b) => ((b.z || 0) > (a.z || 0) ? b : a)).id;
+}
+watch(shown, enter, { immediate: true });
+watch(() => props.back, (b, was) => {
+  if (backTimer) { clearTimeout(backTimer);backTimer = 0; }
+  // The going back ended by the page (a window put in front by hand): nothing comes in front by
+  // itself after that, the window waited for least of all.
+  if (was && !b) entered = true;
+  if (b && !b.none && !entered) backTimer = setTimeout(enter, Math.max(0, b.until - Date.now()) + 1);
 }, { immediate: true });
+onBeforeUnmount(() => { if (backTimer) clearTimeout(backTimer); });
 watch(byId, (m) => {
   const now = Date.now();
   for (const o of placed.value) { if (m.has(o.id)) missing.delete(o.id);else if (!missing.has(o.id)) missing.set(o.id, now); }
@@ -277,6 +299,8 @@ onBeforeUnmount(() => removeEventListener('pointermove', dragMove));
 .cp-edge-se {right:-8px;bottom:-8px;cursor:nwse-resize;}
 .cp-win-grip::after {content:'';position:absolute;right:2px;bottom:2px;width:8px;height:8px;border-right:2px solid rgba(255,255,255,.4);border-bottom:2px solid rgba(255,255,255,.4);}
 .cp-desk-empty {position:absolute;left:50%;top:45%;transform:translate(-50%,-50%);color:#9a9a9f;font-size:14px;}
+/* Under the bar, clear of the Dock at the left; clicks go through it to the windows. */
+.cp-desk-hint {position:absolute;left:50%;top:64px;transform:translateX(-50%);z-index:8999;box-sizing:border-box;max-width:min(560px, calc(100% - 180px));padding:8px 14px;border-radius:14px;background:rgba(44,44,46,.96);box-shadow:0 6px 24px rgba(0,0,0,.45);color:#fff;font-size:13px;line-height:1.4;text-align:center;pointer-events:none;}
 .cp-dock {position:absolute;left:12px;top:calc(50% + 27px);transform:translateY(-50%);z-index:9000;display:flex;flex-direction:column;gap:8px;max-height:calc(100% - 94px);overflow-y:auto;scrollbar-width:none;padding:10px 8px;border-radius:22px;background:rgba(40,40,44,.6);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);box-shadow:0 0 0 .5px rgba(255,255,255,.25), 0 10px 40px rgba(0,0,0,.5);}
 .remote-stage .cp-dock-app {position:relative;flex:0 0 auto;width:48px;height:48px;margin:0;padding:0;border:0;background:none;cursor:pointer;}
 .cp-dock-app img {width:48px;height:48px;}
