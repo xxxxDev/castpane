@@ -56,8 +56,8 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { ct } from '../js/text.js';
-const props = defineProps({ name: { type: String, default: '' }, machine: { type: String, default: '' }, windows: { type: Array, default: () => [] }, icons: { type: Object, default: () => ({}) }, dockApps: { type: Array, default: () => [] }, others: { type: Array, default: () => [] }, trash: { type: Boolean, default: false }, snaps: { type: Object, default: () => ({}) }, stats: { type: Object, default: () => ({}) } });
-const emit = defineEmits(['home', 'all', 'desktop', 'open', 'app', 'closeWindow', 'minimize', 'live', 'other', 'trash', 'appMenu']);
+const props = defineProps({ name: { type: String, default: '' }, machine: { type: String, default: '' }, windows: { type: Array, default: () => [] }, icons: { type: Object, default: () => ({}) }, dockApps: { type: Array, default: () => [] }, others: { type: Array, default: () => [] }, trash: { type: Boolean, default: false }, snaps: { type: Object, default: () => ({}) }, stats: { type: Object, default: () => ({}) }, back: { type: Object, default: null } });
+const emit = defineEmits(['home', 'all', 'desktop', 'open', 'app', 'closeWindow', 'minimize', 'live', 'other', 'trash', 'appMenu', 'lost']);
 const deskEl = ref(null), focused = ref(null);
 // The desk's bar, as tall as the Remote home's (no window goes under it).
 const BAR = 54;
@@ -84,10 +84,36 @@ let top = Math.max(1, ...placed.value.map((o) => o.z || 1));
 // Those of the Mac's windows still there (and not in its Dock); one gone is forgotten.
 const byId = computed(() => new Map(props.windows.map((w) => [w.id, w])));
 const shown = computed(() => placed.value.filter((o) => byId.value.get(o.id) && !isMin(byId.value.get(o.id))).map((o) => ({ ...o, win: byId.value.get(o.id) })));
+// The Mac's first lists after connecting (again) may leave out a window for a moment: one kept
+// here is let go only once the lists have gone without it for MISSING_FOR, and the top one is
+// waited for that long before another is put in front in its place.
+const MISSING_FOR = 60 * 1000, since = Date.now(), missing = new Map();
 // Coming in to windows kept from before: the top one is live at once, not left a thumbnail.
 let entered = false;
-watch(shown, (l) => { if (entered || !l.length) return;entered = true;if (focused.value === null) focused.value = l.reduce((a, b) => ((b.z || 0) > (a.z || 0) ? b : a)).id; }, { immediate: true });
-watch(byId, (m) => { const left = placed.value.filter((o) => m.has(o.id));if (left.length !== placed.value.length) { placed.value = left;keep(); } });
+// Gone back to (the page connecting again, `back`): only the window that was in front, its app
+// the same and in time, else none (the page asks for one by hand: lost); with none in front
+// before, none now. A window put in front by hand is as ever.
+watch(shown, (l) => {
+  if (entered || !l.length) return;
+  const b = props.back;
+  if (b) {
+    if (b.none) { entered = true;return; }
+    const w = byId.value.get(b.id), late = Date.now() >= b.until;
+    if (w && !late && !(b.bundle && w.bundle && w.bundle !== b.bundle)) { entered = true;if (focused.value === null && l.some((o) => o.id === b.id)) focused.value = b.id;return; }
+    if (w || late) { entered = true;emit('lost'); }
+    return;
+  }
+  const top = placed.value.reduce((a, b) => (!a || (b.z || 0) > (a.z || 0) ? b : a), null);
+  if (top && !byId.value.get(top.id) && Date.now() - since < MISSING_FOR) return;
+  entered = true;
+  if (focused.value === null) focused.value = l.reduce((a, b) => ((b.z || 0) > (a.z || 0) ? b : a)).id;
+}, { immediate: true });
+watch(byId, (m) => {
+  const now = Date.now();
+  for (const o of placed.value) { if (m.has(o.id)) missing.delete(o.id);else if (!missing.has(o.id)) missing.set(o.id, now); }
+  const left = placed.value.filter((o) => m.has(o.id) || now - Math.max(since, missing.get(o.id)) < MISSING_FOR);
+  if (left.length !== placed.value.length) { placed.value = left;keep(); }
+});
 // A window brought here, cascaded from the last one, sized to its own shape within the desk.
 function place(win) {
   // Out of the Dock: shown here at once; made live, the Mac brings it out.
