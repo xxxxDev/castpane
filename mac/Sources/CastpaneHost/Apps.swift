@@ -26,7 +26,12 @@ enum Apps {
 
     @MainActor private static func found() -> [(id: String, name: String, url: URL, running: Bool)] {
         var found: [String: (name: String, url: URL)] = [:]
-        for folder in folders {
+        // A browser's web apps (Chrome Apps, Edge Apps) sit in a folder of their own inside the
+        // home's Applications: those one level down too.
+        let home = NSHomeDirectory() + "/Applications"
+        let inside = ((try? FileManager.default.contentsOfDirectory(atPath: home)) ?? []).filter { !$0.hasSuffix(".app") && !$0.hasPrefix(".") }.map { home + "/" + $0 }
+            .filter { var d: ObjCBool = false; return FileManager.default.fileExists(atPath: $0, isDirectory: &d) && d.boolValue }
+        for folder in folders + inside {
             guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder) else { continue }
             for n in names where n.hasSuffix(".app") {
                 let url = URL(fileURLWithPath: folder).appendingPathComponent(n)
