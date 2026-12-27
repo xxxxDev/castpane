@@ -111,7 +111,7 @@ enum Request: Equatable, Sendable {
             guard let raw = msg["ids"] as? [Any], (1...4).contains(raw.count) else { return .invalid(t) }
             let ids = raw.compactMap { Field.exactInt($0, in: 0...Int(UInt32.max)) }
             guard ids.count == raw.count, Set(ids).count == ids.count,
-                  let w = msg["thumb"] == nil ? 1200 : Field.exactInt(msg["thumb"], in: 160...1200) else { return .invalid(t) }
+                  let w = msg["thumb"] == nil ? 1200 : Field.exactInt(msg["thumb"], in: 160...2400) else { return .invalid(t) }
             return .shots(ids: ids, width: w)
         case "stop": return isTrue(msg["keep"]) ? .stopKeeping : .stop
         case "ack": return .ack

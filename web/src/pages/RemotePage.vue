@@ -583,7 +583,7 @@ let linkOpen = false;
 let numbersSeen = false;
 function wayChanged(lost = false) {
   if (lost) return remake();
-  macNumbered = false;numbersSeen = false;
+  macNumbered = false;macWideShots = false;numbersSeen = false;
   link?.send({ t: 'status' });
 }
 // The direct link went. What was on its way by it (a start, a size, a paste, their answers) may
@@ -699,7 +699,7 @@ function onMessage(msg, stale = false) {
     macRaise.value = msg.raise === true;
     // Requests numbered and the numbers given back (clipboard, fit): a Mac from before has none.
     // Learned from the way in use: one from before it opened is not this way's.
-    if (!stale) macNumbered = msg.numbered === true;
+    if (!stale) { macNumbered = msg.numbered === true;macWideShots = msg.wideShots === true; }
     if (macWindows.value) link?.send({ t: 'dock' });
     const missing = [!msg.screen && ct('螢幕與系統錄音'), !msg.accessibility && ct('輔助使用')].filter(Boolean);
     permission.value = missing.join('、');
@@ -1031,7 +1031,7 @@ function saveShot() {
 function endOps() {
   pick++;chosenRef.value = null;linkOpen = false;
   clipPending?.settle('closed');clipOut = [];clipDialog?.close?.();clipDialog = null;
-  macNumbered = false;numbersSeen = false;
+  macNumbered = false;macWideShots = false;numbersSeen = false;
   endGesture();composing = null;macCopied = false;macPasted = 0;
   // What was typed or held for this connection: none of it reaches the next (a key let go on
   // another Mac, a draft sent there).
@@ -1902,7 +1902,7 @@ const macWindows = ref(false);
 const macRaise = ref(false);
 // The Mac numbers its answers to clipboard and fit requests (status numbered); each connection
 // learns it again from its own status.
-let macNumbered = false;
+let macNumbered = false, macWideShots = false;
 // The Finder is never quit from here: nothing on this page starts it again.
 const mayQuit = (w) => macWindows.value && !!w?.bundle && w.bundle.toLowerCase() !== 'com.apple.finder';
 // The windows' sheet, the Dock and a card's menu belong to one Mac and one moment.
@@ -2181,7 +2181,7 @@ function snapCurrent() {
     const c = canvas.value, w = currentWindow.value;
     if (!c || !w || !hasPicture.value || (appMode.value !== 'app' && appMode.value !== 'os') || !c.width) return;
     // On CastpaneOS's desk the window stays on show, as sharp as its live picture was.
-    const s = document.createElement('canvas');s.width = Math.min(c.width, appMode.value === 'os' ? (isTouch ? 1200 : 1800) : 600);s.height = Math.round(s.width * c.height / c.width);
+    const s = document.createElement('canvas');s.width = Math.min(c.width, appMode.value === 'os' ? (isTouch ? 1200 : 2400) : 600);s.height = Math.round(s.width * c.height / c.width);
     s.getContext('2d').drawImage(c, 0, 0, s.width, s.height);
     delete snaps[w.id];snaps[w.id] = s.toDataURL('image/jpeg', 0.8);s.width = s.height = 0;
     for (const k of Object.keys(snaps).slice(0, -8)) delete snaps[k];
@@ -2289,7 +2289,8 @@ function askShots() {
   if (appMode.value !== 'os' || document.visibilityState !== 'visible' || !link || Date.now() - shotsAsked < 4000) return;
   const behind = (deskRef.value?.behind?.() || []).filter((o) => items.value.some((w) => w.kind === 'window' && w.id === o.id && !w.minimized)).slice(0, 4);
   if (!behind.length) return;
-  const width = Math.min(1200, Math.max(160, Math.round(Math.max(...behind.map((o) => o.width)) * (window.devicePixelRatio || 1))));
+  // As sharp as the box on this screen: up to 2400 wide where the Mac takes it (1200 before).
+  const width = Math.min(macWideShots ? 2400 : 1200, Math.max(160, Math.round(Math.max(...behind.map((o) => o.width)) * (window.devicePixelRatio || 1))));
   shotsAsked = Date.now();
   link.send({ t: 'shots', ids: behind.map((o) => o.id), thumb: width });
 }

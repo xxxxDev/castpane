@@ -453,7 +453,10 @@ actor Session {
          // raise is known here too (a page with a Mac from before opens the window instead).
          "raise": true,
          // clipboard-get, clipboard-set and fit take a number `n`, given back in their answers.
-         "numbered": true]
+         "numbered": true,
+         // shots up to 2400 wide (CastpaneOS's windows behind as sharp as their boxes on a large
+         // screen); a Mac from before takes 1200 at most.
+         "wideShots": true]
     }
 
     private func route(_ request: Request) {
