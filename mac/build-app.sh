@@ -106,7 +106,10 @@ echo "node $node_version from $node_bin"
 
 echo "== server and web"
 if [ -f "$root/server/start.js" ]; then
-  rsync -a --delete --exclude '.DS_Store' --exclude '*.test.*' --exclude 'test/' --exclude 'tests/' --exclude 'node_modules/node-datachannel/build/' "$root/server/" "$app/Contents/Resources/server/"
+  # Not the logs a server run from the checkout writes (server/logs: who signed in, from where):
+  # only that folder at the top, not a package's own folder of that name.
+  rsync -a --delete --exclude '.DS_Store' --exclude '*.test.*' --exclude 'test/' --exclude 'tests/' --exclude '/logs' --exclude 'node_modules/node-datachannel/build/' "$root/server/" "$app/Contents/Resources/server/"
+  if [ -e "$app/Contents/Resources/server/logs" ] || [ -L "$app/Contents/Resources/server/logs" ]; then echo "error: $app/Contents/Resources/server/logs is in the app; it must not be" >&2; exit 1; fi
   echo "server: copied"
   # The direct link's native part (node-datachannel) for the Mac it is built for: npm installed
   # the one for this Mac; the other is fetched at the same version.

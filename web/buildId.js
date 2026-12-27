@@ -16,7 +16,9 @@ export const BUILD_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 // it). The marker is what the running app compares against the server to decide
 // whether to offer an update, so a commit to the Mac app or the docs must not move it:
 // every user would be prompted to update to a page that is byte-for-byte the same.
-export const NON_SOURCE_PATHSPECS = [':(top)web', ':(top)server/siteConfig.js', ':(top)package.json', ':(top)package-lock.json', ':(top,exclude)**/*.md'];
+// server/memberWords.mjs is in the page too (js/remoteStream.js checks a joined Mac's
+// messages with it).
+export const NON_SOURCE_PATHSPECS = [':(top)web', ':(top)server/siteConfig.js', ':(top)server/memberWords.mjs', ':(top)package.json', ':(top)package-lock.json', ':(top,exclude)**/*.md'];
 
 const runGit = (args) =>
   execFileSync('git', args, { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
